@@ -7,6 +7,30 @@
       "is_summonable": true,
       "is_experimental": false
     },
+    "component_groups": {
+      "fm:vanilla_speed": {
+        "minecraft:rail_movement": {
+          "max_speed": 0.4
+        }
+      },
+      "fm:hsr_speed": {
+        "minecraft:rail_movement": {
+          "max_speed": 10.0
+        }
+      },
+      "fm:pushable_on": {
+        "minecraft:pushable": {
+          "is_pushable": true,
+          "is_pushable_by_piston": true
+        }
+      },
+      "fm:pushable_off": {
+        "minecraft:pushable": {
+          "is_pushable": false,
+          "is_pushable_by_piston": true
+        }
+      }
+    },
     "components": {
       "minecraft:is_stackable": {},
       "minecraft:type_family": {
@@ -20,7 +44,7 @@
         "height": 0.7
       },
       "minecraft:rail_movement": {
-        "max_speed": 1.0
+        "max_speed": 0.4
       },
       "minecraft:rideable": {
         "seat_count": 1,
@@ -62,6 +86,56 @@
             ]
           }
         ]
+      }
+    },
+    "events": {
+      "fm:enter_hsr": {
+        "remove": {
+          "component_groups": [
+            "fm:vanilla_speed"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "fm:hsr_speed"
+          ]
+        }
+      },
+      "fm:exit_hsr": {
+        "remove": {
+          "component_groups": [
+            "fm:hsr_speed"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "fm:vanilla_speed"
+          ]
+        }
+      },
+      "fm:dismount_lock": {
+        "remove": {
+          "component_groups": [
+            "fm:pushable_on"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "fm:pushable_off"
+          ]
+        }
+      },
+      "fm:dismount_unlock": {
+        "remove": {
+          "component_groups": [
+            "fm:pushable_off"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "fm:pushable_on"
+          ]
+        }
       }
     }
   }
