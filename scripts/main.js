@@ -1,17 +1,30 @@
-import {
+import * as mc from "@minecraft/server";
+
+const {
     world,
     system,
     CommandPermissionLevel,
     CustomCommandParamType,
     CustomCommandStatus
-} from "@minecraft/server";
+} = mc;
 
-console.info("\u001b[32m[FasterMine] Release v2.2.0 - HSR + ATP Anti-Collision + Auto-Coupling + i18n Ready!\u001b[0m");
+const MSG_PREFIX = "[CTCS]";
+
+console.info(`\u001b[32m${MSG_PREFIX} Release v2.2.1 - HSR + ATP Anti-Collision + Auto-Coupling + i18n Ready!\u001b[0m`);
 
 // === i18n RawMessage Helpers ===
 function tr(key, withArgs) {
     if (withArgs === undefined) return { translate: key };
     return { translate: key, with: withArgs };
+}
+
+function ctcsMsg(color, key, withArgs) {
+    return {
+        rawtext: [
+            { text: `${color}${MSG_PREFIX} ` },
+            tr(key, withArgs)
+        ]
+    };
 }
 
 function presetLabelRaw(p) {
@@ -109,28 +122,38 @@ function applyPreset(presetId) {
 
 // === Safety, ATP & Coupling Constants ===
 const PLAYER_SCAN_DISTANCE = 64;           // Covers full 58-block radar for oncoming/stationary carts
-const MIN_LOOKAHEAD_STEPS = 24;            // Always scans past HSR_ENTRY_MIN_STRAIGHT (20 blocks) even at 72 km/h
+const MIN_LOOKAHEAD_STEPS = 40;            // Always scans past HSR_ENTRY_MIN_STRAIGHT (36 blocks) even at 72 km/h
 const MAX_LOOKAHEAD_STEPS = 58;            // Covers full CR450 braking runway inside tick-distance=4 (64 blocks)
 
 const SAFE_BUFFER_BLOCKS = 4;
+const CART_SAFE_BUFFER_BLOCKS = 7;         // Larger ATP safety buffer behind oncoming, stationary, or braking carts
 const BRAKE_DECEL_NATIVE = 0.08;           // Silky comfort braking curve for urban & native cruising
-const BRAKE_DECEL_TP = 0.35;               // Kinematic braking curve ONLY while actively in TP high-speed cruise
+const BRAKE_DECEL_TP = 0.35;               // Kinematic braking curve while actively in TP high-speed cruise
+const BRAKE_DECEL_TP_EMERG = 0.65;         // High-authority emergency TP braking for collision / braking lead cart
+const COLLISION_PLAN_DECEL_NATIVE = 0.06;  // Conservative braking curve planner for cart-ahead hazards (native)
+const COLLISION_PLAN_DECEL_TP = 0.20;      // Conservative braking curve planner for cart-ahead hazards (TP)
 const MAX_SINGLE_TICK_BRAKE = 0.35;        // Smooth outside buffer; immediate full brake inside SAFE_BUFFER_BLOCKS
 
 // Global smooth acceleration control (governs BOTH script boost AND vanilla powered-rail surges)
 const ACCEL_GOVERN_MIN_SPEED = 0.32;       // Below 23 km/h allow crisp station launch without throttling
-const GLOBAL_ACCEL_URBAN = 0.012;          // ~17 km/h/s on twisty urban short straights (< 14 blocks)
-const GLOBAL_ACCEL_MAINLINE = 0.022;       // ~32 km/h/s on open straight tracks (>= 14 blocks)
+const GLOBAL_ACCEL_URBAN = 0.012;          // ~17 km/h/s on twisty urban short straights (< 24 blocks)
+const GLOBAL_ACCEL_MAINLINE = 0.022;       // ~32 km/h/s on open straight tracks (>= 24 blocks)
 
 const CRUISE_ENGAGE_SPEED = 0.35;          // Minimum speed before regular cruise kicks in
 const REGULAR_CRUISE_BPT = 1.00;           // 72 km/h regular cruise held during 3s pre-HSR countdown
 const HSR_COUNTDOWN_TICKS = 60;            // 3.0s (60 ticks) flashing countdown before HSR ramp-up
-const HSR_ENTRY_MIN_STRAIGHT = 20;         // Minimum straight blocks ahead required to start HSR countdown
-const HSR_COUNTDOWN_MIN_STRAIGHT = 14;     // Abort countdown if straight runway shrinks below 14 blocks
-const HSR_ENTRY_MIN_SPEED = 0.65;          // Must already be cruising smoothly before entering countdown
-const HSR_ENTRY_STABLE_TICKS = 10;         // Must stay on stable straight track for 0.5s before countdown starts
+const HSR_ENTRY_MIN_STRAIGHT = 36;         // Minimum straight blocks ahead required to start HSR countdown
+const HSR_COUNTDOWN_MIN_STRAIGHT = 24;     // Abort countdown if straight runway shrinks below 24 blocks
+const HSR_ENTRY_MIN_SPEED = 0.75;          // Must already be cruising solidly before entering countdown
+const HSR_ENTRY_STABLE_TICKS = 15;         // Must stay on stable straight track for 0.75s before countdown starts
 const HSR_ABORT_COOLDOWN_TICKS = 20;       // 1.0s cooldown after an aborted countdown
 const TP_HANDOFF_SPEED = 0.90;
+
+// Unpowered plain-rail power-loss detection (mixed-rail friendly)
+const UNPOWERED_RAIL_THRESHOLD = 20;       // >= 20 consecutive plain rails triggers "power lost" coasting
+const POWER_LOST_UNSAFE_SPEED = 0.45;      // Above ~32.4 km/h (> vanilla 0.40 bpt), keep ATP safety braking active
+const POWER_LOST_TP_DECEL = 0.12;          // Smooth coast-down deceleration when losing power during TP cruise
+const POWER_LOST_TP_EXIT = 0.42;           // Seamless TP-to-native handoff speed while coasting without power
 
 const TARGET_SPEED_CURVE = 0.30;           // 90° curves, 45° diagonal zigzags, misaligned junctions
 const TARGET_SPEED_VALLEY = 0.28;          // V-shaped / U-shaped downhill -> uphill transitions
@@ -142,13 +165,13 @@ const TARGET_SPEED_PLAYER_WALL = 0.14;     // Player-occupied cart gentle crawl 
 const TARGET_SPEED_UNLOADED = 0.55;        // Approaching unloaded chunk boundary (ATP auto slow-down)
 
 // Anti-Collision & Auto-Coupling tuning
-const COLLISION_STOP_STEP = 2;             // Hold cleanly ~2 blocks clear of stationary obstacle cart
-const COLLISION_STOP_EUCLID = 2.65;        // Euclidean trigger guard for stationary obstacle
-const ONCOMING_STOP_STEP = 3;              // Extra 1-block margin for head-on oncoming carts (closing speed)
-const ONCOMING_STOP_EUCLID = 3.60;         // Euclidean trigger guard for oncoming carts
-const ACC_TARGET_GAP = 4.2;                // Target following distance behind non-player slow carts
-const ACC_SLOW_EUCLID = 2.8;               // Crawl-cushion radius behind non-player slow carts
-const ACC_PAUSE_EUCLID = 1.85;             // Temporary full pause radius (still 0.87 blocks clear of 0.98 hitboxes)
+const COLLISION_STOP_STEP = 4;             // Hold cleanly ~4 blocks clear of stationary obstacle cart
+const COLLISION_STOP_EUCLID = 4.20;        // Euclidean trigger guard for stationary obstacle
+const ONCOMING_STOP_STEP = 5;              // Extra margin for head-on oncoming carts (closing speed)
+const ONCOMING_STOP_EUCLID = 5.50;         // Euclidean trigger guard for oncoming carts
+const ACC_TARGET_GAP = 4.5;                // Target following distance behind non-player slow carts
+const ACC_SLOW_EUCLID = 3.2;               // Crawl-cushion radius behind non-player slow carts
+const ACC_PAUSE_EUCLID = 2.25;             // Temporary full pause radius (auto-resumes once gap > 2.85)
 const COUPLE_GAP_BLOCKS = 1.85;            // Visual coupled car spacing (0.87 clear of 0.98 hitboxes, safe on 90° curves)
 const COUPLE_ENGAGE_STEP = 3;              // Rail-step distance to engage virtual coupling
 const COUPLE_ENGAGE_EUCLID = 3.6;          // Max 2D distance to engage virtual coupling
@@ -208,6 +231,8 @@ const ASCENDING_VEC = {
 
 // Per-cart telemetry, trail, countdown, TP cruise, wall-stop, collision-hold, coupling & dismount state
 const cartStates = new Map();
+// Lightweight position-delta velocity tracker for ALL nearby minecarts (empty/mob/freight/player) in Pass 0
+const nearbyCartTrack = new Map();
 // Tracks only carts currently ridden or in temporary dismount handbrake / push-lock (zero-overhead idle fast path)
 const activeHeldCarts = new Set();
 
@@ -298,6 +323,46 @@ function playCountdownBeep(playerRiders, isLaunch) {
 }
 
 // === Register Native Custom Command: /fm <normal|cr200|cr300|cr400|cr450|status> ===
+const OP_COMMAND_LEVELS = new Set([
+    CommandPermissionLevel.GameDirectors,
+    CommandPermissionLevel.Admin,
+    CommandPermissionLevel.Host,
+    CommandPermissionLevel.Owner
+]);
+
+function checkSourceOperator(entity) {
+    if (!entity || entity.typeId !== "minecraft:player") {
+        return { checked: true, isOp: true };
+    }
+    let checked = false;
+    try {
+        if (entity.playerPermissionLevel !== undefined) {
+            checked = true;
+            const permEnum = mc.PlayerPermissionLevel;
+            if (
+                (permEnum && entity.playerPermissionLevel === permEnum.Operator) ||
+                entity.playerPermissionLevel === 2 ||
+                entity.playerPermissionLevel === "Operator"
+            ) {
+                return { checked: true, isOp: true };
+            }
+        }
+    } catch {
+        // Property may be unavailable in restricted context
+    }
+    try {
+        if (entity.commandPermissionLevel !== undefined) {
+            checked = true;
+            if (OP_COMMAND_LEVELS.has(entity.commandPermissionLevel)) {
+                return { checked: true, isOp: true };
+            }
+        }
+    } catch {
+        // Property may be unavailable in restricted context
+    }
+    return { checked, isOp: false };
+}
+
 system.beforeEvents.startup.subscribe(({ customCommandRegistry }) => {
     customCommandRegistry.registerEnum("fm:preset", ["normal", "cr200", "cr300", "cr400", "cr450", "status"]);
 
@@ -305,7 +370,9 @@ system.beforeEvents.startup.subscribe(({ customCommandRegistry }) => {
         {
             name: "fm:fm",
             description: "fm.cmd.desc",
-            permissionLevel: CommandPermissionLevel.Admin,
+            // Use Any + explicit operator check so Realm Operators work reliably (even when cheats are off),
+            // since Realms assigns GameDirectors (not Admin) and can restrict commandPermissionLevel when cheats are disabled.
+            permissionLevel: CommandPermissionLevel.Any,
             optionalParameters: [{ type: CustomCommandParamType.Enum, name: "fm:preset" }],
             cheatsRequired: false
         },
@@ -328,26 +395,45 @@ system.beforeEvents.startup.subscribe(({ customCommandRegistry }) => {
             if (arg === "status" || arg === "") {
                 const p = getActivePreset();
                 replySender(
-                    tr("fm.cmd.status", { rawtext: [presetLabelRaw(p), { text: p.id }, { text: String(p.maxKmh) }] }),
-                    `[FasterMine] Active preset: ${p.label} (${p.id}, ${p.maxKmh} km/h)`
+                    ctcsMsg("§b", "fm.cmd.status", { rawtext: [presetLabelRaw(p), { text: p.id }, { text: String(p.maxKmh) }] }),
+                    `${MSG_PREFIX} Active preset: ${p.label} (${p.id}, ${p.maxKmh} km/h)`
                 );
                 return { status: CustomCommandStatus.Success };
             }
 
             if (!PRESETS[arg]) {
                 replySender(
-                    tr("fm.cmd.unknown"),
-                    "[FasterMine] Unknown preset. Usage: /fm normal | cr200 | cr300 | cr400 | cr450 | status"
+                    ctcsMsg("§c", "fm.cmd.unknown"),
+                    `${MSG_PREFIX} Unknown preset. Usage: /fm normal | cr200 | cr300 | cr400 | cr450 | status`
+                );
+                return { status: CustomCommandStatus.Failure };
+            }
+
+            const src = origin.sourceEntity;
+            const perm = checkSourceOperator(src);
+            if (perm.checked && !perm.isOp) {
+                replySender(
+                    ctcsMsg("§c", "fm.cmd.no_perm"),
+                    `${MSG_PREFIX} Permission denied: only operators can switch the global speed preset.`
                 );
                 return { status: CustomCommandStatus.Failure };
             }
 
             const target = PRESETS[arg];
             system.run(() => {
+                if (!perm.checked) {
+                    const deferredPerm = checkSourceOperator(src);
+                    if (!deferredPerm.isOp) {
+                        if (src && typeof src.sendMessage === "function") {
+                            try { src.sendMessage(ctcsMsg("§c", "fm.cmd.no_perm")); } catch {}
+                        }
+                        return;
+                    }
+                }
                 applyPreset(arg);
-                console.info(`[FasterMine] Preset switched to ${target.label} (${target.id}, ${target.maxKmh} km/h)`);
+                console.info(`${MSG_PREFIX} Preset switched to ${target.label} (${target.id}, ${target.maxKmh} km/h)`);
                 world.sendMessage(
-                    tr("fm.cmd.switched", { rawtext: [presetLabelRaw(target), { text: String(target.maxKmh) }] })
+                    ctcsMsg("§b", "fm.cmd.switched", { rawtext: [presetLabelRaw(target), { text: String(target.maxKmh) }] })
                 );
             });
 
@@ -359,7 +445,7 @@ system.beforeEvents.startup.subscribe(({ customCommandRegistry }) => {
 world.afterEvents.worldLoad.subscribe(() => {
     loadSavedPreset();
     const p = getActivePreset();
-    console.info(`[FasterMine] Loaded preset: ${p.label} (${p.id}, ${p.maxKmh} km/h)`);
+    console.info(`${MSG_PREFIX} Loaded preset: ${p.label} (${p.id}, ${p.maxKmh} km/h)`);
 });
 
 world.afterEvents.playerSpawn.subscribe(({ player }) => {
@@ -383,27 +469,27 @@ system.afterEvents.scriptEventReceive.subscribe((ev) => {
         applyPreset(msg);
         const target = getActivePreset();
         world.sendMessage(
-            tr("fm.cmd.switched", { rawtext: [presetLabelRaw(target), { text: String(target.maxKmh) }] })
+            ctcsMsg("§b", "fm.cmd.switched", { rawtext: [presetLabelRaw(target), { text: String(target.maxKmh) }] })
         );
     } else if (id === "fm:hud") {
         if (msg === "on" || msg === "true" || msg === "1") {
             hudEnabled = true;
-            world.sendMessage(tr("fm.cmd.hud_on"));
+            world.sendMessage(ctcsMsg("§a", "fm.cmd.hud_on"));
         } else if (msg === "off" || msg === "false" || msg === "0") {
             hudEnabled = false;
-            world.sendMessage(tr("fm.cmd.hud_off"));
+            world.sendMessage(ctcsMsg("§e", "fm.cmd.hud_off"));
         }
     } else if (id === "fm:couple_any") {
         if (msg === "on" || msg === "true" || msg === "1") {
             coupleAnyMode = true;
-            console.info("[FasterMine] couple_any=ON (solo test mode: allow coupling moving non-player carts)");
-            world.sendMessage(tr("fm.cmd.couple_any_on"));
+            console.info(`${MSG_PREFIX} couple_any=ON (solo test mode: allow coupling moving non-player carts)`);
+            world.sendMessage(ctcsMsg("§a", "fm.cmd.couple_any_on"));
         } else if (msg === "off" || msg === "false" || msg === "0") {
             coupleAnyMode = false;
-            console.info("[FasterMine] couple_any=OFF (player-occupied carts only)");
-            world.sendMessage(tr("fm.cmd.couple_any_off"));
+            console.info(`${MSG_PREFIX} couple_any=OFF (player-occupied carts only)`);
+            world.sendMessage(ctcsMsg("§e", "fm.cmd.couple_any_off"));
         } else {
-            world.sendMessage(tr("fm.cmd.couple_any_usage"));
+            world.sendMessage(ctcsMsg("§c", "fm.cmd.couple_any_usage"));
         }
     }
 });
@@ -500,9 +586,13 @@ function getPlayerRiders(cart) {
     }
 }
 
-function applyKinematicLimit(rawHazardSpeed, step, decel) {
-    if (step <= SAFE_BUFFER_BLOCKS) return rawHazardSpeed;
-    const dist = step - SAFE_BUFFER_BLOCKS;
+function isPlainRail(rail) {
+    return Boolean(rail && !rail.isPoweredGolden && !rail.isUnpoweredGolden);
+}
+
+function applyKinematicLimit(rawHazardSpeed, step, decel, bufferBlocks = SAFE_BUFFER_BLOCKS) {
+    if (step <= bufferBlocks) return rawHazardSpeed;
+    const dist = step - bufferBlocks;
     return Math.sqrt(rawHazardSpeed * rawHazardSpeed + 2 * decel * dist);
 }
 
@@ -590,16 +680,18 @@ function sampleTrailBehind(leadSt, distBehind) {
 }
 
 /**
- * 1D connected rail path analyzer + integrated rail-cart collision & coupling radar.
+ * 1D connected rail path analyzer + integrated rail-cart collision, coupling & plain-rail radar.
  */
-function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, decel, selfId, railCartMap) {
+function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, decel, inActiveTp, selfId, railCartMap) {
     let targetSpeed = Infinity;
     let sawDownhill = false;
     let radarLabel = "fm.radar.straight";
     let nearestHazardStep = Infinity;
     let wallStep = -1;
     let collisionRisk = null; // { type: "oncoming" | "stationary", step, other }
-    let leadCartAhead = null; // { step, other, leadSpeed, coupleEligible }
+    let leadCartAhead = null; // { step, other, leadSpeed, coupleEligible, isLeadBraking }
+
+    const cartPlanDecel = inActiveTp ? COLLISION_PLAN_DECEL_TP : COLLISION_PLAN_DECEL_NATIVE;
 
     const updateLimit = (limit, labelKey, step) => {
         if (limit < targetSpeed) {
@@ -639,6 +731,15 @@ function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, dec
     let clearStraightOpen = startRail.isFlatStraight && !startRail.isUnpoweredGolden;
     let clearStraightCount = 0;
 
+    // Plain (unpowered regular) rail continuity tracking for mixed-rail vs power-loss detection
+    const startIsPlain = isPlainRail(startRail);
+    let plainAheadOpen = startIsPlain;
+    let plainAheadCount = 0;
+    let upcomingPlainOpen = !startIsPlain && startRail.isPoweredGolden;
+    let upcomingPlainRun = 0;
+    let sawUpcomingPlain = false;
+    const poweredStepsNear = [];
+
     let curRail = startRail;
     let curX = startRail.x;
     let curY = startRail.y;
@@ -659,6 +760,8 @@ function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, dec
 
         if (!nextRail) {
             clearStraightOpen = false;
+            plainAheadOpen = false;
+            upcomingPlainOpen = false;
             const endBlock = safeGetBlock(dim, nx, expectedY, nz);
             if (endBlock === undefined) {
                 updateLimit(applyKinematicLimit(TARGET_SPEED_UNLOADED, step, decel), "fm.radar.chunk", step);
@@ -670,6 +773,26 @@ function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, dec
                 }
             }
             break;
+        }
+
+        const nextIsPlain = isPlainRail(nextRail);
+        if (nextRail.isPoweredGolden && step <= 8) {
+            poweredStepsNear.push(step);
+        }
+        if (plainAheadOpen) {
+            if (nextIsPlain) {
+                plainAheadCount++;
+            } else {
+                plainAheadOpen = false;
+            }
+        }
+        if (upcomingPlainOpen) {
+            if (nextIsPlain) {
+                sawUpcomingPlain = true;
+                upcomingPlainRun++;
+            } else if (sawUpcomingPlain || !nextRail.isPoweredGolden) {
+                upcomingPlainOpen = false;
+            }
         }
 
         const [ne0, ne1] = RAIL_EXITS[nextRail.dir];
@@ -706,44 +829,73 @@ function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, dec
                     const vParallel = other.vx * tx + other.vz * tz;
 
                     if (vParallel < -0.035) {
-                        // Head-on oncoming cart: halve braking distance to account for closing speed!
+                        // Head-on oncoming cart: halve braking distance with large safety buffer;
+                        // target TARGET_SPEED_PLAYER_WALL (0.14 > 0.05 standby) so ATP never drops into standby before collisionHold!
                         collisionRisk = { type: "oncoming", step, other };
-                        const effectiveStep = Math.max(1, Math.floor((step - 1) * 0.5));
-                        updateLimit(applyKinematicLimit(TARGET_SPEED_PLAYER_WALL, effectiveStep, decel), "fm.radar.oncoming", effectiveStep);
+                        const effectiveStep = Math.max(1, Math.floor((step - 2) * 0.5));
+                        updateLimit(
+                            applyKinematicLimit(TARGET_SPEED_PLAYER_WALL, effectiveStep, cartPlanDecel, CART_SAFE_BUFFER_BLOCKS),
+                            "fm.radar.oncoming",
+                            effectiveStep
+                        );
                         break;
-                    } else if (Math.abs(vParallel) <= 0.035 && other.speed <= 0.05) {
-                        // Stationary cart blocking the rail ahead
+                    } else if (other.isStopped || (Math.abs(vParallel) <= 0.05 && other.speed <= 0.08)) {
+                        // Stationary cart blocking the rail ahead; crawl to 0.14 until engageCollisionHold latches cleanly
                         collisionRisk = { type: "stationary", step, other };
                         const effectiveStep = Math.max(1, step - 1);
-                        updateLimit(applyKinematicLimit(TARGET_SPEED_PLAYER_WALL, effectiveStep, decel), "fm.radar.occupied", effectiveStep);
+                        updateLimit(
+                            applyKinematicLimit(TARGET_SPEED_PLAYER_WALL, effectiveStep, cartPlanDecel, CART_SAFE_BUFFER_BLOCKS),
+                            "fm.radar.occupied",
+                            effectiveStep
+                        );
                         break;
                     } else if (!leadCartAhead) {
-                        // Same-direction cart ahead (ACC car-following or auto-coupling!)
+                        // Same-direction cart ahead (braking hazard, ACC car-following, or auto-coupling)
                         const leadSpeed = Math.max(0.05, vParallel);
+                        const isLeadBraking = Boolean(other.isBraking);
                         const coupleEligible = Boolean(
+                            !isLeadBraking &&
                             other.isRegular &&
                             (other.hasPlayer || coupleAnyMode) &&
                             !isCoupledDescendant(selfId, other.id)
                         );
-                        leadCartAhead = { step, other, leadSpeed, coupleEligible };
+                        leadCartAhead = { step, other, leadSpeed, coupleEligible, isLeadBraking };
 
-                        if (coupleEligible) {
-                            const accCap = step > COUPLE_ENGAGE_STEP
-                                ? Math.sqrt(leadSpeed * leadSpeed + 2 * 0.10 * (step - COUPLE_ENGAGE_STEP))
-                                : leadSpeed + 0.04;
+                        if (isLeadBraking) {
+                            // Lead cart is actively braking: brake conservatively down to crawl (>= 0.10) until ATP hold triggers
+                            const projectedLeadSpeed = Math.max(
+                                0.10,
+                                Math.min(
+                                    other.brakingTarget !== undefined ? other.brakingTarget : TARGET_SPEED_PLAYER_WALL,
+                                    leadSpeed * 0.45,
+                                    TARGET_SPEED_PLAYER_WALL
+                                )
+                            );
+                            const effectiveStep = Math.max(1, step - 1);
+                            const brakeCap = applyKinematicLimit(
+                                projectedLeadSpeed,
+                                effectiveStep,
+                                cartPlanDecel,
+                                CART_SAFE_BUFFER_BLOCKS
+                            );
+                            updateLimit(brakeCap, "fm.radar.lead_braking", effectiveStep);
+                        } else if (coupleEligible) {
+                            const accCap = step > COUPLE_ENGAGE_STEP + 1
+                                ? Math.sqrt(leadSpeed * leadSpeed + 2 * cartPlanDecel * (step - (COUPLE_ENGAGE_STEP + 1)))
+                                : leadSpeed + 0.03;
                             updateLimit(accCap, "fm.radar.couple_ahead", step);
                         } else {
                             // Non-player slow freight/mob cart: 3-zone ACC car-following with powered-rail compensation
                             const poweredComp = startRail.isPoweredGolden ? 0.07 : 0.01;
                             let accCap;
-                            if (step > 5) {
-                                accCap = Math.sqrt(leadSpeed * leadSpeed + 2 * 0.08 * (step - 5));
-                            } else if (step <= 2) {
-                                accCap = 0;
+                            if (step > 6) {
+                                accCap = Math.sqrt(leadSpeed * leadSpeed + 2 * cartPlanDecel * (step - 6));
+                            } else if (step <= 3) {
+                                accCap = 0.07;
                             } else {
-                                // Smooth proportional distance cushion between 3..5 blocks
-                                const gapPenalty = Math.max(0, (ACC_TARGET_GAP - step) * 0.04);
-                                accCap = Math.max(0.03, leadSpeed - poweredComp - gapPenalty);
+                                // Smooth proportional distance cushion between 4..6 blocks
+                                const gapPenalty = Math.max(0, (ACC_TARGET_GAP - step) * 0.05);
+                                accCap = Math.max(0.07, leadSpeed - poweredComp - gapPenalty);
                             }
                             updateLimit(accCap, "fm.radar.slow_cart", step);
                         }
@@ -811,6 +963,9 @@ function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, dec
         forwardDx,
         forwardDz,
         clearStraightCount,
+        plainAheadCount,
+        upcomingPlainRun,
+        poweredStepsNear,
         radarLabel,
         nearestHazardStep,
         wallStep,
@@ -820,10 +975,14 @@ function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, dec
 }
 
 /**
- * Quick check whether a collision obstacle still sits within 1..5 blocks ahead of a held cart.
+ * Scan 1..maxSteps blocks along the connected rail ahead of a held cart.
+ * Returns whether the path is still blocked plus any oncoming non-player carts that must also be halted.
  */
-function hasCollisionRiskStillAhead(dim, rail, forwardDx, forwardDz, selfId, railCartMap) {
-    if (!rail || !railCartMap || (forwardDx === 0 && forwardDz === 0)) return false;
+function scanCollisionRisksAhead(dim, rail, forwardDx, forwardDz, selfId, railCartMap, maxSteps = 7) {
+    const oncomingNonPlayers = [];
+    if (!rail || !railCartMap || (forwardDx === 0 && forwardDz === 0)) {
+        return { blocked: false, oncomingNonPlayers };
+    }
     let curX = rail.x;
     let curY = rail.y;
     let curZ = rail.z;
@@ -835,21 +994,13 @@ function hasCollisionRiskStillAhead(dim, rail, forwardDx, forwardDz, selfId, rai
     if (e0[0] === forwardDx && e0[2] === forwardDz) moveDy = e0[1];
     else if (e1[0] === forwardDx && e1[2] === forwardDz) moveDy = e1[1];
 
-    for (let step = 1; step <= 5; step++) {
+    let blocked = false;
+    for (let step = 1; step <= maxSteps; step++) {
         const nx = curX + moveDx;
         const nz = curZ + moveDz;
         const expectedY = curY + moveDy;
         let nextRail = getRailInfo(dim, nx, expectedY, nz) || getRailInfo(dim, nx, expectedY - 1, nz);
         if (!nextRail) break;
-
-        const cartsHere = railCartMap.get(`${nextRail.x},${nextRail.y},${nextRail.z}`);
-        if (cartsHere) {
-            for (const other of cartsHere) {
-                if (other.id === selfId || isCoupledDescendant(other.id, selfId)) continue;
-                const dot = other.vx * moveDx + other.vz * moveDz;
-                if (dot <= 0.035) return true;
-            }
-        }
 
         const [ne0, ne1] = RAIL_EXITS[nextRail.dir];
         let nextExit;
@@ -860,6 +1011,27 @@ function hasCollisionRiskStillAhead(dim, rail, forwardDx, forwardDz, selfId, rai
             const d1 = ne1[0] * moveDx + ne1[2] * moveDz;
             nextExit = d0 >= d1 ? ne0 : ne1;
         }
+
+        const cartsHere = railCartMap.get(`${nextRail.x},${nextRail.y},${nextRail.z}`);
+        if (cartsHere) {
+            let tx = moveDx + nextExit[0];
+            let tz = moveDz + nextExit[2];
+            const tLen = Math.hypot(tx, tz) || 1;
+            tx /= tLen;
+            tz /= tLen;
+
+            for (const other of cartsHere) {
+                if (other.id === selfId || isCoupledDescendant(other.id, selfId)) continue;
+                const dot = other.vx * tx + other.vz * tz;
+                if (other.isStopped || other.isBraking || dot <= 0.05) {
+                    blocked = true;
+                    if (!other.hasPlayer && (dot < -0.02 || other.isStopped)) {
+                        oncomingNonPlayers.push(other);
+                    }
+                }
+            }
+        }
+
         curX = nextRail.x;
         curY = nextRail.y;
         curZ = nextRail.z;
@@ -867,7 +1039,73 @@ function hasCollisionRiskStillAhead(dim, rail, forwardDx, forwardDz, selfId, rai
         moveDy = nextExit[1];
         moveDz = nextExit[2];
     }
-    return false;
+    return { blocked, oncomingNonPlayers };
+}
+
+function hasCollisionRiskStillAhead(dim, rail, forwardDx, forwardDz, selfId, railCartMap, maxSteps = 7) {
+    return scanCollisionRisksAhead(dim, rail, forwardDx, forwardDz, selfId, railCartMap, maxSteps).blocked;
+}
+
+/**
+ * Even while a player cart is parked in standby, detect any moving cart hurtling straight toward it
+ * along either exit of startRail within 1..6 blocks so runaway empty/mob/freight carts cannot ram it.
+ */
+function findImminentOncomingInStandby(dim, rail, selfId, railCartMap) {
+    if (!rail || !railCartMap || railCartMap.size === 0) return null;
+    const exits = RAIL_EXITS[rail.dir];
+    for (const exit of exits) {
+        let curX = rail.x;
+        let curY = rail.y;
+        let curZ = rail.z;
+        let moveDx = exit[0];
+        let moveDy = exit[1];
+        let moveDz = exit[2];
+        const firstDx = moveDx;
+        const firstDz = moveDz;
+
+        for (let step = 1; step <= 6; step++) {
+            const nx = curX + moveDx;
+            const nz = curZ + moveDz;
+            const expectedY = curY + moveDy;
+            const nextRail = getRailInfo(dim, nx, expectedY, nz) || getRailInfo(dim, nx, expectedY - 1, nz);
+            if (!nextRail) break;
+
+            const [ne0, ne1] = RAIL_EXITS[nextRail.dir];
+            let nextExit;
+            if (ne0[0] === -moveDx && ne0[2] === -moveDz) nextExit = ne1;
+            else if (ne1[0] === -moveDx && ne1[2] === -moveDz) nextExit = ne0;
+            else {
+                const d0 = ne0[0] * moveDx + ne0[2] * moveDz;
+                const d1 = ne1[0] * moveDx + ne1[2] * moveDz;
+                nextExit = d0 >= d1 ? ne0 : ne1;
+            }
+
+            const cartsHere = railCartMap.get(`${nextRail.x},${nextRail.y},${nextRail.z}`);
+            if (cartsHere) {
+                let tx = moveDx + nextExit[0];
+                let tz = moveDz + nextExit[2];
+                const tLen = Math.hypot(tx, tz) || 1;
+                tx /= tLen;
+                tz /= tLen;
+
+                for (const other of cartsHere) {
+                    if (other.id === selfId || isCoupledDescendant(other.id, selfId)) continue;
+                    const vParallel = other.vx * tx + other.vz * tz;
+                    if (vParallel < -0.035) {
+                        return { step, other, forwardDx: firstDx, forwardDz: firstDz };
+                    }
+                }
+            }
+
+            curX = nextRail.x;
+            curY = nextRail.y;
+            curZ = nextRail.z;
+            moveDx = nextExit[0];
+            moveDy = nextExit[1];
+            moveDz = nextExit[2];
+        }
+    }
+    return null;
 }
 
 function applyGentleBrake(cart, vel, velSpeed, safeLimit, urgent) {
@@ -877,7 +1115,8 @@ function applyGentleBrake(cart, vel, velSpeed, safeLimit, urgent) {
         ? safeLimit
         : Math.max(safeLimit, velSpeed - MAX_SINGLE_TICK_BRAKE);
 
-    const factor = Math.max(-0.85, Math.min(0, desiredSpeed / velSpeed - 1));
+    const maxFactor = urgent ? -0.95 : -0.85;
+    const factor = Math.max(maxFactor, Math.min(0, desiredSpeed / velSpeed - 1));
     const impulseY = vel.y > safeLimit ? Math.max(-0.40, safeLimit - vel.y) : 0;
 
     cart.applyImpulse({
@@ -1007,7 +1246,13 @@ function getOrUpdateCartState(cart, tick) {
             coupledSpeed: 0,
             trail: [{ x: loc.x, y: loc.y, z: loc.z, arc: 0 }],
             totalArc: 0,
-            dismountHold: null
+            dismountHold: null,
+            powerLost: false,
+            plainRailsTraveled: 0,
+            lastRailKey: null,
+            isBraking: false,
+            brakingTarget: 0,
+            lastSnapSpeed: 0
         };
         cartStates.set(cart.id, st);
     } else {
@@ -1119,6 +1364,24 @@ function engagePlayerWallStop(cart, st, vel, rail, wallDx, wallDz, playerRiders,
     showRiderHud(playerRiders, hudLabel, activeHudPlayers);
 }
 
+function anchorExternalCart(otherSnap, externalHolds) {
+    if (!otherSnap || otherSnap.hasPlayer || !otherSnap.cart) return;
+    if (externalHolds.has(otherSnap.id)) return;
+    try {
+        const oLoc = otherSnap.cart.location;
+        zeroCartVelocity(otherSnap.cart, { x: otherSnap.vx, y: 0, z: otherSnap.vz });
+        otherSnap.cart.tryTeleport({ x: oLoc.x, y: oLoc.y, z: oLoc.z }, { keepVelocity: false, checkForBlocks: false });
+        zeroCartVelocity(otherSnap.cart, { x: 0, y: 0, z: 0 });
+        externalHolds.set(otherSnap.id, {
+            x: oLoc.x,
+            y: oLoc.y,
+            z: oLoc.z
+        });
+    } catch {
+        // Ignore if entity disappeared
+    }
+}
+
 function engageCollisionHold(cart, st, vel, rail, forwardDx, forwardDz, riskType, otherSnap, playerRiders, preset, activeHudPlayers) {
     const park = { x: cart.location.x, y: rail.y + 0.0625, z: cart.location.z };
     resetHsrState(st, true);
@@ -1126,6 +1389,8 @@ function engageCollisionHold(cart, st, vel, rail, forwardDx, forwardDz, riskType
     st.coupledToId = null;
     st.coupledSpeed = 0;
     st.lastGovernedSpeed = 0;
+    st.isBraking = false;
+    st.brakingTarget = 0;
     zeroCartVelocity(cart, vel);
     try {
         cart.tryTeleport(park, { keepVelocity: false, checkForBlocks: false });
@@ -1134,24 +1399,14 @@ function engageCollisionHold(cart, st, vel, rail, forwardDx, forwardDz, riskType
     }
     zeroCartVelocity(cart, { x: 0, y: 0, z: 0 });
 
-    // If the imminent oncoming cart has NO player (empty/mob/freight cart), halt it too so it cannot slam into the stopped player cart!
-    let externalHold = null;
-    if (riskType === "oncoming" && otherSnap && !otherSnap.hasPlayer && otherSnap.cart) {
-        try {
-            const oLoc = otherSnap.cart.location;
-            zeroCartVelocity(otherSnap.cart, { x: otherSnap.vx, y: 0, z: otherSnap.vz });
-            otherSnap.cart.tryTeleport({ x: oLoc.x, y: oLoc.y, z: oLoc.z }, { keepVelocity: false, checkForBlocks: false });
-            zeroCartVelocity(otherSnap.cart, { x: 0, y: 0, z: 0 });
-            externalHold = {
-                id: otherSnap.id,
-                x: oLoc.x,
-                y: oLoc.y,
-                z: oLoc.z
-            };
-        } catch {
-            externalHold = null;
-        }
+    // Halt any non-player obstacle cart (oncoming, rolling, or powered-rail stationary) so it cannot slam into the held player cart
+    const externalHolds = new Map();
+    if (otherSnap && !otherSnap.hasPlayer) {
+        anchorExternalCart(otherSnap, externalHolds);
     }
+
+    const obsDist = otherSnap ? Math.hypot(otherSnap.x - park.x, otherSnap.z - park.z) : 5;
+    const checkSteps = Math.max(7, Math.min(14, Math.ceil(obsDist) + 2));
 
     st.collisionHold = {
         type: riskType,
@@ -1163,13 +1418,18 @@ function engageCollisionHold(cart, st, vel, rail, forwardDx, forwardDz, riskType
         railZ: rail.z,
         forwardDx,
         forwardDz,
-        externalHold
+        checkSteps,
+        externalHolds
     };
 
-    const reasonKey = riskType === "oncoming" ? "fm.radar.oncoming" : "fm.radar.occupied";
+    const reasonKey = riskType === "oncoming"
+        ? "fm.radar.oncoming"
+        : riskType === "lead_braking"
+            ? "fm.radar.lead_braking"
+            : "fm.radar.occupied";
     const alertKey = riskType === "oncoming" ? "fm.msg.atp_oncoming" : "fm.msg.atp_occupied";
     playRiderSound(playerRiders, "note.pling", 0.55, 0.75);
-    notifyRiders(playerRiders, tr(alertKey));
+    notifyRiders(playerRiders, ctcsMsg("§c", alertKey));
     showRiderHud(
         playerRiders,
         formatDebugHud(0, 0, preset, "ATP", "§c", "fm.phase.collision_hold", "§c", reasonKey, 0, "§c"),
@@ -1233,12 +1493,12 @@ function processCoupledFollower(dim, cart, st, vel, playerRiders, preset, tick, 
     };
 
     if (!leadSnap || !leadSt) {
-        detach(tr("fm.msg.detach_range"));
+        detach(ctcsMsg("§e", "fm.msg.detach_range"));
         return false;
     }
 
     if (!coupleAnyMode && !leadSnap.hasPlayer) {
-        detach(tr("fm.msg.detach_dismount"));
+        detach(ctcsMsg("§e", "fm.msg.detach_dismount"));
         return false;
     }
 
@@ -1271,7 +1531,7 @@ function processCoupledFollower(dim, cart, st, vel, playerRiders, preset, tick, 
         // Lead cart just started moving; gently wait one tick
         const leadDist = Math.hypot(leadSnap.x - loc.x, leadSnap.z - loc.z);
         if (leadDist > COUPLE_MAX_DETACH_ERR) {
-            detach(tr("fm.msg.detach_gap"));
+            detach(ctcsMsg("§e", "fm.msg.detach_gap"));
             return false;
         }
         return true;
@@ -1283,7 +1543,7 @@ function processCoupledFollower(dim, cart, st, vel, playerRiders, preset, tick, 
     const errDist = Math.hypot(errX, errZ);
 
     if (errDist > COUPLE_MAX_DETACH_ERR) {
-        detach(tr("fm.msg.detach_derail"));
+        detach(ctcsMsg("§e", "fm.msg.detach_derail"));
         return false;
     }
 
@@ -1313,7 +1573,7 @@ function processCoupledFollower(dim, cart, st, vel, playerRiders, preset, tick, 
     );
 
     if (!ok) {
-        detach(tr("fm.msg.detach_blocked"));
+        detach(ctcsMsg("§e", "fm.msg.detach_blocked"));
         return false;
     }
 
@@ -1382,6 +1642,11 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
             st.smoothKmh = 0;
             st.prevForwardDx = 0;
             st.prevForwardDz = 0;
+            st.powerLost = false;
+            st.plainRailsTraveled = 0;
+            st.lastRailKey = null;
+            st.isBraking = false;
+            st.brakingTarget = 0;
 
             const anchorX = st.stoppedAtWall ? st.stoppedAtWall.parkX : cart.location.x;
             const anchorY = st.stoppedAtWall ? st.stoppedAtWall.parkY : cart.location.y;
@@ -1490,13 +1755,18 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
     // === Active ATP Anti-Collision Hold (100% Collision Risk Ahead) ===
     if (st.collisionHold) {
         const hold = st.collisionHold;
-        const stillBlocked = startRail && hasCollisionRiskStillAhead(
-            dim, startRail, hold.forwardDx, hold.forwardDz, cart.id, railCartMap
-        );
+        const scan = startRail
+            ? scanCollisionRisksAhead(dim, startRail, hold.forwardDx, hold.forwardDz, cart.id, railCartMap, hold.checkSteps || 7)
+            : { blocked: false, oncomingNonPlayers: [] };
 
-        if (!stillBlocked) {
+        if (!scan.blocked) {
+            const resumeDx = hold.forwardDx;
+            const resumeDz = hold.forwardDz;
             st.collisionHold = null;
-            notifyRiders(playerRiders, tr("fm.msg.atp_clear"));
+            notifyRiders(playerRiders, ctcsMsg("§a", "fm.msg.atp_clear"));
+            if (startRail && startRail.isFlatStraight && !startRail.isUnpoweredGolden && (resumeDx !== 0 || resumeDz !== 0)) {
+                cart.applyImpulse({ x: resumeDx * 0.18, y: 0, z: resumeDz * 0.18 });
+            }
         } else {
             resetHsrState(st);
             st.smoothKmh = 0;
@@ -1506,24 +1776,35 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
             } catch {
                 // Ignore
             }
-            // Keep any halted oncoming non-player cart anchored too so active powered rails cannot push it into us
-            if (hold.externalHold) {
-                const extSnap = cartSnapById.get(hold.externalHold.id);
-                if (extSnap && !extSnap.hasPlayer && extSnap.cart) {
+            // Anchor any approaching/blocking non-player carts so active powered rails cannot push them into us
+            for (const otherSnap of scan.oncomingNonPlayers) {
+                anchorExternalCart(otherSnap, hold.externalHolds);
+            }
+            if (hold.externalHolds && hold.externalHolds.size > 0) {
+                for (const [extId, pos] of Array.from(hold.externalHolds.entries())) {
+                    const extSnap = cartSnapById.get(extId);
+                    if (!extSnap || extSnap.hasPlayer || !extSnap.cart) {
+                        hold.externalHolds.delete(extId);
+                        continue;
+                    }
                     try {
                         zeroCartVelocity(extSnap.cart, { x: extSnap.vx, y: 0, z: extSnap.vz });
                         extSnap.cart.tryTeleport(
-                            { x: hold.externalHold.x, y: hold.externalHold.y, z: hold.externalHold.z },
+                            { x: pos.x, y: pos.y, z: pos.z },
                             { keepVelocity: false, checkForBlocks: false }
                         );
                     } catch {
-                        // Ignore
+                        hold.externalHolds.delete(extId);
                     }
                 }
             }
             const blink = Math.floor(tick / 6) % 2 === 0;
             const pCol = blink ? "§c" : "§e";
-            const radarKey = hold.type === "oncoming" ? "fm.radar.oncoming" : "fm.radar.occupied";
+            const radarKey = hold.type === "oncoming"
+                ? "fm.radar.oncoming"
+                : hold.type === "lead_braking"
+                    ? "fm.radar.lead_braking"
+                    : "fm.radar.occupied";
             showRiderHud(
                 playerRiders,
                 formatDebugHud(0, 0, preset, "ATP", "§c", "fm.phase.collision_hold", pCol, radarKey, 0, "§c"),
@@ -1637,7 +1918,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         const p = st.accPause;
         const stillTooClose = hasCollisionRiskStillAhead(dim, startRail, p.dx, p.dz, cart.id, railCartMap);
         let closeCart = false;
-        for (let step = 1; step <= 2; step++) {
+        for (let step = 1; step <= 3; step++) {
             const bucket = railCartMap.get(`${startRail.x + p.dx * step},${startRail.y},${startRail.z + p.dz * step}`)
                 || railCartMap.get(`${startRail.x + p.dx * step},${startRail.y - 1},${startRail.z + p.dz * step}`)
                 || railCartMap.get(`${startRail.x + p.dx * step},${startRail.y + 1},${startRail.z + p.dz * step}`);
@@ -1645,7 +1926,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
                 for (const other of bucket) {
                     if (other.id !== cart.id && !isCoupledDescendant(other.id, cart.id)) {
                         const d = Math.hypot(other.x - cart.location.x, other.z - cart.location.z);
-                        if (d < 2.45) {
+                        if (d < 2.85) {
                             closeCart = true;
                             break;
                         }
@@ -1673,12 +1954,27 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
 
     const effectiveSpeed = Math.max(velSpeed, st.tpSpeed, realBpt);
     if (effectiveSpeed <= 0.05) {
+        // Even while parked in standby, protect against oncoming moving carts (especially runaway empty/mob/freight carts!)
+        const standbyThreat = findImminentOncomingInStandby(dim, startRail, cart.id, railCartMap);
+        if (standbyThreat) {
+            engageCollisionHold(
+                cart, st, vel, startRail, standbyThreat.forwardDx, standbyThreat.forwardDz,
+                "oncoming", standbyThreat.other, playerRiders, preset, activeHudPlayers
+            );
+            return;
+        }
+
         resetHsrState(st);
         st.straightStableTicks = 0;
         st.prevForwardDx = 0;
         st.prevForwardDz = 0;
         st.lastGovernedSpeed = 0;
         st.wasOnFlatStraight = startRail.isFlatStraight;
+        st.powerLost = false;
+        st.plainRailsTraveled = 0;
+        st.lastRailKey = null;
+        st.isBraking = false;
+        st.brakingTarget = 0;
         showRiderHud(
             playerRiders,
             formatDebugHud(0, 0, preset, "ATO", "§7", "fm.phase.standby", "§7", "fm.radar.rail_ready", 0, "§7"),
@@ -1686,6 +1982,9 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         );
         return;
     }
+
+    st.isBraking = false;
+    st.brakingTarget = preset.maxBpt;
 
     const dirVecX = velSpeed > 0.05 ? vel.x : st.dirX;
     const dirVecZ = velSpeed > 0.05 ? vel.z : st.dirZ;
@@ -1698,13 +1997,16 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
     );
 
     const track = analyzeTrackAhead(
-        dim, startRail, dirVecX, dirVecZ, dynamicLookahead, activeDecel, cart.id, railCartMap
+        dim, startRail, dirVecX, dirVecZ, dynamicLookahead, activeDecel, inActiveTp, cart.id, railCartMap
     );
     const safeLimit = Math.min(track.targetSpeed, preset.maxBpt);
     const {
         forwardDx,
         forwardDz,
         clearStraightCount,
+        plainAheadCount,
+        upcomingPlainRun,
+        poweredStepsNear,
         radarLabel,
         nearestHazardStep,
         wallStep,
@@ -1712,13 +2014,73 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         leadCartAhead
     } = track;
 
+    // Track continuous unpowered plain rails (allows mixed-rail gaps < 20, switches to power-lost at >= 20)
+    const curRailKey = `${startRail.x},${startRail.y},${startRail.z}`;
+    if (startRail.isPoweredGolden) {
+        st.powerLost = false;
+        st.plainRailsTraveled = 0;
+        st.lastRailKey = curRailKey;
+    } else if (isPlainRail(startRail)) {
+        if (st.lastRailKey !== curRailKey) {
+            st.plainRailsTraveled = (st.plainRailsTraveled || 0) + 1;
+            st.lastRailKey = curRailKey;
+        }
+        const totalPlainRun = st.plainRailsTraveled + plainAheadCount;
+        if (plainAheadCount >= UNPOWERED_RAIL_THRESHOLD || totalPlainRun >= UNPOWERED_RAIL_THRESHOLD) {
+            st.powerLost = true;
+        }
+    } else {
+        st.lastRailKey = curRailKey;
+    }
+
     st.prevForwardDx = forwardDx;
     st.prevForwardDz = forwardDz;
     st.wasOnFlatStraight = startRail.isFlatStraight;
 
-    const urgentBrake = nearestHazardStep <= SAFE_BUFFER_BLOCKS;
+    const urgentBrake =
+        nearestHazardStep <= SAFE_BUFFER_BLOCKS ||
+        Boolean(collisionRisk || leadCartAhead?.isLeadBraking || (leadCartAhead && leadCartAhead.step <= 6));
 
-    // === ATP Anti-Collision Trigger (Oncoming or Stationary Cart Ahead) ===
+    const updateTpPlainRailProgress = (destX, destZ) => {
+        const destBx = Math.floor(destX);
+        const destBz = Math.floor(destZ);
+        const deltaBlocks = Math.abs(destBx - startRail.x) + Math.abs(destBz - startRail.z);
+        if (deltaBlocks <= 0) return;
+
+        let lastPoweredStep = 0;
+        for (const s of poweredStepsNear) {
+            if (s <= deltaBlocks && s > lastPoweredStep) {
+                lastPoweredStep = s;
+            }
+        }
+        if (lastPoweredStep > 0) {
+            st.plainRailsTraveled = Math.max(0, deltaBlocks - lastPoweredStep);
+            st.powerLost = false;
+        } else if (isPlainRail(startRail)) {
+            st.plainRailsTraveled = (st.plainRailsTraveled || 0) + deltaBlocks;
+        } else {
+            st.plainRailsTraveled = deltaBlocks;
+        }
+        st.lastRailKey = `${destBx},${startRail.y},${destBz}`;
+    };
+
+    const computeTpMaxSafeStep = () => {
+        let cap = Math.max(0, clearStraightCount - SAFE_BUFFER_BLOCKS);
+        if (collisionRisk) {
+            cap = Math.min(cap, Math.max(0, collisionRisk.step - CART_SAFE_BUFFER_BLOCKS));
+        }
+        if (leadCartAhead) {
+            const leadBuf = leadCartAhead.isLeadBraking
+                ? CART_SAFE_BUFFER_BLOCKS
+                : leadCartAhead.coupleEligible
+                    ? 4
+                    : 6;
+            cap = Math.min(cap, Math.max(0, leadCartAhead.step - leadBuf));
+        }
+        return cap;
+    };
+
+    // === ATP Anti-Collision Trigger (Oncoming or Stationary Cart Ahead, Speed-Predictive) ===
     if (collisionRisk) {
         const distToObs = Math.hypot(
             collisionRisk.other.x - cart.location.x,
@@ -1726,7 +2088,14 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         );
         const triggerStep = collisionRisk.type === "oncoming" ? ONCOMING_STOP_STEP : COLLISION_STOP_STEP;
         const triggerEuclid = collisionRisk.type === "oncoming" ? ONCOMING_STOP_EUCLID : COLLISION_STOP_EUCLID;
-        if (collisionRisk.step <= triggerStep || distToObs <= triggerEuclid) {
+        const closingPred = collisionRisk.type === "oncoming"
+            ? effectiveSpeed + collisionRisk.other.speed
+            : effectiveSpeed;
+        if (
+            collisionRisk.step <= triggerStep ||
+            distToObs <= triggerEuclid ||
+            distToObs - closingPred <= triggerEuclid
+        ) {
             engageCollisionHold(
                 cart, st, vel, startRail, forwardDx, forwardDz,
                 collisionRisk.type, collisionRisk.other, playerRiders, preset, activeHudPlayers
@@ -1735,31 +2104,52 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         }
     }
 
-    // === ACC Auto-Coupling Latch Trigger / Non-Player Safe-Gap Hard Cushion ===
+    // === Braking Lead Cart ATP Hold / ACC Auto-Coupling / Non-Player Safe-Gap Cushion ===
     if (leadCartAhead) {
         const distToLead = Math.hypot(
             leadCartAhead.other.x - cart.location.x,
             leadCartAhead.other.z - cart.location.z
         );
+        const closingSpeed = Math.max(0, effectiveSpeed - leadCartAhead.leadSpeed);
+
+        if (
+            leadCartAhead.isLeadBraking &&
+            (
+                leadCartAhead.step <= COLLISION_STOP_STEP ||
+                distToLead <= COLLISION_STOP_EUCLID ||
+                (closingSpeed > 0.20 && distToLead - closingSpeed <= COLLISION_STOP_EUCLID)
+            )
+        ) {
+            // Enter REAL ATP collisionHold (never raw zero-velocity stop -> never conflicts with standby!)
+            engageCollisionHold(
+                cart, st, vel, startRail, forwardDx, forwardDz,
+                "lead_braking", leadCartAhead.other, playerRiders, preset, activeHudPlayers
+            );
+            return;
+        }
 
         if (leadCartAhead.coupleEligible) {
             if (
                 leadCartAhead.step <= COUPLE_ENGAGE_STEP &&
                 distToLead <= COUPLE_ENGAGE_EUCLID &&
-                leadCartAhead.other.speed >= 0.06
+                leadCartAhead.other.speed >= 0.10 &&
+                closingSpeed <= 0.45
             ) {
                 st.coupledToId = leadCartAhead.other.id;
                 st.coupledSpeed = leadCartAhead.leadSpeed;
                 resetHsrState(st);
                 playRiderSound(playerRiders, "note.chime", 0.45, 1.80);
-                notifyRiders(playerRiders, tr("fm.msg.coupled"));
+                notifyRiders(playerRiders, ctcsMsg("§b", "fm.msg.coupled"));
                 const handled = processCoupledFollower(
                     dim, cart, st, vel, playerRiders, preset, tick, cartSnapById, activeHudPlayers, activeWindPlayers
                 );
                 if (handled) return;
             }
-        } else if (distToLead <= ACC_PAUSE_EUCLID) {
-            // Emergency minimum-gap pause (still 0.87 blocks clear of 0.98 hitboxes); auto-resumes once gap > 2.45
+        } else if (
+            !leadCartAhead.isLeadBraking &&
+            (distToLead <= ACC_PAUSE_EUCLID || (closingSpeed > 0.25 && distToLead - closingSpeed <= ACC_PAUSE_EUCLID))
+        ) {
+            // Emergency minimum-gap ACC pause; auto-resumes once gap > 2.85 (never drops into standby)
             resetHsrState(st, true);
             st.lastGovernedSpeed = 0;
             st.accPause = { dx: forwardDx, dz: forwardDz, tick };
@@ -1770,14 +2160,16 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
                 activeHudPlayers
             );
             return;
-        } else if (leadCartAhead.step <= 2 || distToLead <= ACC_SLOW_EUCLID) {
-            // Gentle slow crawl keeping forward momentum alive while letting slow lead cart pull back to ~4 blocks
+        } else if (!leadCartAhead.isLeadBraking && (leadCartAhead.step <= 3 || distToLead <= ACC_SLOW_EUCLID)) {
+            // Gentle slow crawl keeping forward momentum alive while letting slow lead cart pull back to ~4.5 blocks
             resetHsrState(st, true);
             const crawlCap = startRail.isPoweredGolden
-                ? Math.max(0.05, Math.min(0.08, leadCartAhead.leadSpeed - 0.10))
-                : Math.max(0.06, Math.min(0.12, leadCartAhead.leadSpeed * 0.55));
+                ? Math.max(0.07, Math.min(0.10, leadCartAhead.leadSpeed - 0.10))
+                : Math.max(0.07, Math.min(0.12, leadCartAhead.leadSpeed * 0.55));
             if (velSpeed > crawlCap) {
                 applyGentleBrake(cart, vel, velSpeed, crawlCap, true);
+                st.isBraking = true;
+                st.brakingTarget = crawlCap;
             }
             st.lastGovernedSpeed = crawlCap;
             showRiderHud(
@@ -1816,9 +2208,16 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         }
     }
 
-    if (startRail.isFlatStraight && wallStep === 2 && velSpeed > TARGET_SPEED_PLAYER_WALL) {
+    if (
+        startRail.isFlatStraight &&
+        wallStep === 2 &&
+        velSpeed > TARGET_SPEED_PLAYER_WALL &&
+        (!st.powerLost || velSpeed > POWER_LOST_UNSAFE_SPEED)
+    ) {
         resetHsrState(st, true);
         st.straightStableTicks = 0;
+        st.isBraking = true;
+        st.brakingTarget = 0;
         applyGentleBrake(cart, vel, velSpeed, TARGET_SPEED_PLAYER_WALL, true);
         showRiderHud(
             playerRiders,
@@ -1828,16 +2227,107 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         return;
     }
 
-    // Unified ACC state indicator: when following a lead cart (without a higher-priority collision/wall emergency),
+    // === Power-Lost Coasting Mode (>= 20 consecutive plain rails without powered rails) ===
+    if (st.powerLost) {
+        const isCartHazard = Boolean(collisionRisk || leadCartAhead?.isLeadBraking);
+
+        // If losing power while actively in TP high-speed mode, coast down smoothly instead of abrupt teleport stop
+        if (
+            inActiveTp &&
+            st.tpSpeed > POWER_LOST_TP_EXIT &&
+            startRail.isFlatStraight &&
+            !startRail.isUnpoweredGolden &&
+            clearStraightCount >= SAFE_BUFFER_BLOCKS + 2
+        ) {
+            const coastSpeed = Math.max(0, st.tpSpeed - POWER_LOST_TP_DECEL);
+            const needSafetyBrake = safeLimit < coastSpeed && st.tpSpeed > POWER_LOST_UNSAFE_SPEED;
+            const tpDecel = isCartHazard ? BRAKE_DECEL_TP_EMERG : BRAKE_DECEL_TP;
+            const desiredSpeed = needSafetyBrake
+                ? Math.max(safeLimit, st.tpSpeed - tpDecel)
+                : coastSpeed;
+            const stepDist = Math.min(desiredSpeed, computeTpMaxSafeStep());
+
+            if (stepDist > POWER_LOST_TP_EXIT) {
+                const nativeHandoff = 0.40;
+                const tpDelta = Math.max(0, stepDist - nativeHandoff);
+                const loc = cart.location;
+                const destX = forwardDx !== 0 ? loc.x + forwardDx * tpDelta : startRail.x + 0.5;
+                const destZ = forwardDz !== 0 ? loc.z + forwardDz * tpDelta : startRail.z + 0.5;
+                const destY = startRail.y + 0.0625;
+
+                const ok = cart.tryTeleport(
+                    { x: destX, y: destY, z: destZ },
+                    { keepVelocity: true, checkForBlocks: false }
+                );
+                if (ok) {
+                    st.tpSpeed = stepDist;
+                    st.isBraking = true;
+                    st.brakingTarget = needSafetyBrake ? safeLimit : 0;
+                    cart.applyImpulse({
+                        x: forwardDx * nativeHandoff - vel.x,
+                        y: 0,
+                        z: forwardDz * nativeHandoff - vel.z
+                    });
+                    recordTrailPoint(st, { x: destX, y: destY, z: destZ });
+                    updateTpPlainRailProgress(destX, destZ);
+
+                    if (needSafetyBrake) {
+                        const phaseKey = isCartHazard ? "fm.phase.emerg_brake" : "fm.phase.atp_brake";
+                        showRiderHud(
+                            playerRiders,
+                            formatDebugHud(st.smoothKmh, realBpt, preset, "ATP", "§c", phaseKey, "§c", radarLabel, clearStraightCount, "§c"),
+                            activeHudPlayers
+                        );
+                    } else {
+                        showRiderHud(
+                            playerRiders,
+                            formatDebugHud(st.smoothKmh, realBpt, preset, "ATO", "§7", "fm.phase.power_lost", "§7", "fm.radar.plain_rail", clearStraightCount, "§7"),
+                            activeHudPlayers
+                        );
+                    }
+                    updateRidersWindSound(playerRiders, st.smoothKmh, tick, activeWindPlayers);
+                    return;
+                }
+            }
+        }
+
+        // Native coasting without power: no acceleration, no unnecessary braking unless speed exceeds unsafe threshold
+        resetHsrState(st);
+        st.straightStableTicks = 0;
+        st.lastGovernedSpeed = velSpeed;
+
+        const unsafeSpeed = velSpeed > safeLimit && velSpeed > POWER_LOST_UNSAFE_SPEED;
+        if (unsafeSpeed) {
+            applyGentleBrake(cart, vel, velSpeed, safeLimit, urgentBrake);
+            st.isBraking = true;
+            st.brakingTarget = safeLimit;
+            const phaseKey = isCartHazard ? "fm.phase.emerg_brake" : "fm.phase.atp_brake";
+            showRiderHud(
+                playerRiders,
+                formatDebugHud(st.smoothKmh, realBpt, preset, "ATP", "§c", phaseKey, "§c", radarLabel, clearStraightCount, "§c"),
+                activeHudPlayers
+            );
+        } else {
+            showRiderHud(
+                playerRiders,
+                formatDebugHud(st.smoothKmh, realBpt, preset, "ATO", "§7", "fm.phase.power_lost", "§7", "fm.radar.plain_rail", clearStraightCount, "§7"),
+                activeHudPlayers
+            );
+        }
+        return;
+    }
+
+    // Unified ACC state indicator: when following a steady lead cart (without collision/lead-braking emergency),
     // keep speedometer & mode steadily Cyan (`§b`) so it NEVER flickers red/yellow!
     const isAccControlling = Boolean(
         leadCartAhead &&
         !collisionRisk &&
+        !leadCartAhead.isLeadBraking &&
         (radarLabel === "fm.radar.slow_cart" || radarLabel === "fm.radar.couple_ahead" || leadCartAhead.step <= 8)
     );
 
     const resolveNativeHudState = (isBraking, actResult, capSpeed) => {
-        if (collisionRisk && isBraking) {
+        if ((collisionRisk || leadCartAhead?.isLeadBraking) && isBraking) {
             return { sys: "ATP", mCol: "§c", phase4: "fm.phase.emerg_brake", pCol: "§c", sCol: "§c", count: clearStraightCount };
         }
         if (isAccControlling) {
@@ -1865,6 +2355,8 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         if (velSpeed > safeLimit && velSpeed > MIN_BRAKE_SPEED) {
             applyGentleBrake(cart, vel, velSpeed, safeLimit, urgentBrake);
             st.lastGovernedSpeed = Math.min(velSpeed, safeLimit);
+            st.isBraking = true;
+            st.brakingTarget = safeLimit;
             isBraking = true;
         } else {
             act = applySmoothNativeSpeed(cart, st, vel, velSpeed, startRail, forwardDx, forwardDz, safeLimit, clearStraightCount);
@@ -1889,7 +2381,12 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         !collisionRisk &&
         !leadCartAhead;
 
-    if (isStraightTrackNow && clearStraightCount >= HSR_ENTRY_MIN_STRAIGHT && safeLimit > REGULAR_CRUISE_BPT + 0.35) {
+    if (
+        isStraightTrackNow &&
+        clearStraightCount >= HSR_ENTRY_MIN_STRAIGHT &&
+        upcomingPlainRun < UNPOWERED_RAIL_THRESHOLD &&
+        safeLimit > REGULAR_CRUISE_BPT + 0.35
+    ) {
         st.straightStableTicks = Math.min(100, st.straightStableTicks + 1);
     } else if (!isStraightTrackNow || clearStraightCount < HSR_COUNTDOWN_MIN_STRAIGHT) {
         st.straightStableTicks = 0;
@@ -1906,6 +2403,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         st.hsrPhase === "countdown" &&
         isStraightTrackNow &&
         clearStraightCount >= HSR_COUNTDOWN_MIN_STRAIGHT &&
+        upcomingPlainRun < UNPOWERED_RAIL_THRESHOLD &&
         safeLimit > REGULAR_CRUISE_BPT + 0.15;
 
     const canStartCountdown =
@@ -1915,6 +2413,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         velSpeed >= HSR_ENTRY_MIN_SPEED &&
         st.straightStableTicks >= HSR_ENTRY_STABLE_TICKS &&
         clearStraightCount >= HSR_ENTRY_MIN_STRAIGHT &&
+        upcomingPlainRun < UNPOWERED_RAIL_THRESHOLD &&
         safeLimit > REGULAR_CRUISE_BPT + 0.35;
 
     if (!canKeepTp && !canKeepCountdown && !canStartCountdown) {
@@ -1926,6 +2425,8 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         if (velSpeed > safeLimit && velSpeed > MIN_BRAKE_SPEED) {
             applyGentleBrake(cart, vel, velSpeed, safeLimit, urgentBrake);
             st.lastGovernedSpeed = Math.min(velSpeed, safeLimit);
+            st.isBraking = true;
+            st.brakingTarget = safeLimit;
             isBraking = true;
         } else {
             act = applySmoothNativeSpeed(cart, st, vel, velSpeed, startRail, forwardDx, forwardDz, targetNative, clearStraightCount);
@@ -1951,6 +2452,8 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         if (velSpeed > regularCap + 0.02) {
             applyGentleBrake(cart, vel, velSpeed, regularCap, urgentBrake);
             st.lastGovernedSpeed = Math.min(velSpeed, regularCap);
+            st.isBraking = true;
+            st.brakingTarget = regularCap;
         } else {
             applySmoothNativeSpeed(cart, st, vel, velSpeed, startRail, forwardDx, forwardDz, regularCap, clearStraightCount);
         }
@@ -1994,7 +2497,12 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         pCol = "§e";
         sCol = "§e";
     } else if (prevSpeed > safeLimit + 0.05) {
-        desiredSpeed = Math.max(safeLimit, prevSpeed - BRAKE_DECEL_TP);
+        const isEmergencyBrake = Boolean(collisionRisk || leadCartAhead?.isLeadBraking);
+        const fastClosingSlowCart = Boolean(leadCartAhead && prevSpeed - leadCartAhead.leadSpeed > 0.6);
+        const tpDecel = (isEmergencyBrake || fastClosingSlowCart) ? BRAKE_DECEL_TP_EMERG : BRAKE_DECEL_TP;
+        desiredSpeed = Math.max(safeLimit, prevSpeed - tpDecel);
+        st.isBraking = true;
+        st.brakingTarget = safeLimit;
         if (isAccControlling) {
             sysMode3 = "ACC";
             mCol = "§b";
@@ -2004,7 +2512,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         } else {
             sysMode3 = "ATP";
             mCol = "§c";
-            phase4 = collisionRisk ? "fm.phase.emerg_brake" : "fm.phase.atp_brake";
+            phase4 = isEmergencyBrake ? "fm.phase.emerg_brake" : "fm.phase.atp_brake";
             pCol = "§c";
             sCol = "§c";
         }
@@ -2018,19 +2526,22 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         sCol = "§a";
     }
 
-    const maxSafeStep = Math.max(0, clearStraightCount - SAFE_BUFFER_BLOCKS);
+    const maxSafeStep = computeTpMaxSafeStep();
     const stepDist = Math.min(desiredSpeed, maxSafeStep);
 
     if (stepDist <= TP_HANDOFF_SPEED) {
         resetHsrState(st, true);
+        st.isBraking = true;
+        st.brakingTarget = safeLimit;
         if (velSpeed > safeLimit && velSpeed > MIN_BRAKE_SPEED) {
             applyGentleBrake(cart, vel, velSpeed, safeLimit, true);
         }
+        const isEmergencyExit = Boolean(collisionRisk || leadCartAhead?.isLeadBraking);
         const exitSys = isAccControlling ? "ACC" : "ATP";
         const exitCol = isAccControlling ? "§b" : "§c";
         const exitPhase = isAccControlling
             ? (leadCartAhead.coupleEligible ? "fm.phase.acc_match" : "fm.phase.acc_follow")
-            : (collisionRisk ? "fm.phase.emerg_brake" : "fm.phase.atp_brake");
+            : (isEmergencyExit ? "fm.phase.emerg_brake" : "fm.phase.atp_brake");
         showRiderHud(
             playerRiders,
             formatDebugHud(st.smoothKmh, realBpt, preset, exitSys, exitCol, exitPhase, exitCol, radarLabel, clearStraightCount, exitCol),
@@ -2062,6 +2573,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
             z: targetVz - vel.z
         });
         recordTrailPoint(st, { x: destX, y: destY, z: destZ });
+        updateTpPlainRailProgress(destX, destZ);
         showRiderHud(
             playerRiders,
             formatDebugHud(st.smoothKmh, realBpt, preset, sysMode3, mCol, phase4, pCol, radarLabel, clearStraightCount, sCol),
@@ -2072,6 +2584,8 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         resetHsrState(st, true);
         if (velSpeed > safeLimit && velSpeed > MIN_BRAKE_SPEED) {
             applyGentleBrake(cart, vel, velSpeed, safeLimit, true);
+            st.isBraking = true;
+            st.brakingTarget = safeLimit;
         }
         showRiderHud(
             playerRiders,
@@ -2082,22 +2596,16 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
 }
 
 function indexSnapInRailMap(railCartMap, snap, fx, fy, fz) {
-    // Index at both fy and fy - 1 (matching Mojang's rail lookup on slopes) with ZERO dim.getBlock() calls!
-    const k0 = `${fx},${fy},${fz}`;
-    let b0 = railCartMap.get(k0);
-    if (!b0) {
-        b0 = [];
-        railCartMap.set(k0, b0);
+    // Index at fy, fy - 1, and fy + 1 (matching findCurrentRail on flat and slope transitions) with ZERO dim.getBlock() calls!
+    for (let dy = -1; dy <= 1; dy++) {
+        const key = `${fx},${fy + dy},${fz}`;
+        let bucket = railCartMap.get(key);
+        if (!bucket) {
+            bucket = [];
+            railCartMap.set(key, bucket);
+        }
+        bucket.push(snap);
     }
-    b0.push(snap);
-
-    const k1 = `${fx},${fy - 1},${fz}`;
-    let b1 = railCartMap.get(k1);
-    if (!b1) {
-        b1 = [];
-        railCartMap.set(k1, b1);
-    }
-    b1.push(snap);
 }
 
 system.runInterval(() => {
@@ -2194,11 +2702,33 @@ system.runInterval(() => {
                         const hasPlayer = playerRiders.length > 0;
 
                         const prevSt = cartStates.get(c.id);
+                        const prevTrack = nearbyCartTrack.get(c.id);
+                        let deltaVx = 0;
+                        let deltaVz = 0;
+                        let deltaSpeed = 0;
+                        let hasDelta = false;
+                        if (prevTrack) {
+                            const dt = tick - prevTrack.tick;
+                            if (dt > 0 && dt <= 5) {
+                                deltaVx = (loc.x - prevTrack.x) / dt;
+                                deltaVz = (loc.z - prevTrack.z) / dt;
+                                deltaSpeed = Math.hypot(deltaVx, deltaVz);
+                                hasDelta = true;
+                            }
+                        }
+
                         let vx = 0;
                         let vz = 0;
                         let speed = 0;
 
-                        if (prevSt && prevSt.tpSpeed > 0.1) {
+                        const heldStopped = Boolean(
+                            prevSt && (prevSt.stoppedAtWall || prevSt.collisionHold || prevSt.dismountHold || prevSt.accPause)
+                        );
+                        if (heldStopped) {
+                            vx = 0;
+                            vz = 0;
+                            speed = 0;
+                        } else if (prevSt && prevSt.tpSpeed > 0.1) {
                             vx = prevSt.dirX * prevSt.tpSpeed;
                             vz = prevSt.dirZ * prevSt.tpSpeed;
                             speed = prevSt.tpSpeed;
@@ -2208,10 +2738,28 @@ system.runInterval(() => {
                             speed = prevSt.coupledSpeed;
                         } else {
                             const v = c.getVelocity();
-                            vx = v.x;
-                            vz = v.z;
-                            speed = Math.hypot(vx, vz);
+                            const vSpd = Math.hypot(v.x, v.z);
+                            // Prefer real position-delta velocity when getVelocity() under-reports on empty/mob/freight minecarts
+                            if (hasDelta && deltaSpeed > Math.max(vSpd, 0.02)) {
+                                vx = deltaVx;
+                                vz = deltaVz;
+                                speed = deltaSpeed;
+                            } else {
+                                vx = v.x;
+                                vz = v.z;
+                                speed = vSpd;
+                            }
                         }
+
+                        const isStopped = heldStopped || speed <= 0.05;
+                        const prevSnapSpeed = prevTrack ? prevTrack.speed : (prevSt && prevSt.lastSnapSpeed !== undefined ? prevSt.lastSnapSpeed : speed);
+                        const decelDetected = !isStopped && (prevSnapSpeed - speed > 0.035);
+                        const isBraking = !isStopped && Boolean((prevSt && prevSt.isBraking) || decelDetected);
+                        const brakingTarget = prevSt && prevSt.isBraking ? prevSt.brakingTarget : 0;
+                        if (prevSt) {
+                            prevSt.lastSnapSpeed = speed;
+                        }
+                        nearbyCartTrack.set(c.id, { x: loc.x, y: loc.y, z: loc.z, tick, vx, vz, speed });
 
                         const snap = {
                             cart: c,
@@ -2226,7 +2774,10 @@ system.runInterval(() => {
                             z: loc.z,
                             vx,
                             vz,
-                            speed
+                            speed,
+                            isStopped,
+                            isBraking,
+                            brakingTarget
                         };
 
                         cartSnapById.set(c.id, snap);
@@ -2275,10 +2826,15 @@ system.runInterval(() => {
         }
     }
 
-    if (tick % 200 === 0 && cartStates.size > 0) {
+    if (tick % 200 === 0) {
         for (const [id, st] of cartStates) {
             if (tick - st.lastTick > 100 && !activeHeldCarts.has(id)) {
                 cartStates.delete(id);
+            }
+        }
+        for (const [id, trk] of nearbyCartTrack) {
+            if (tick - trk.tick > 100) {
+                nearbyCartTrack.delete(id);
             }
         }
     }
