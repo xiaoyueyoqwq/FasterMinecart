@@ -6,7 +6,17 @@ import {
     CustomCommandStatus
 } from "@minecraft/server";
 
-console.info("\u001b[32m[FasterMine] Release v2.1.0 - HSR + ATP Anti-Collision + Auto-Coupling Ready!\u001b[0m");
+console.info("\u001b[32m[FasterMine] Release v2.2.0 - HSR + ATP Anti-Collision + Auto-Coupling + i18n Ready!\u001b[0m");
+
+// === i18n RawMessage Helpers ===
+function tr(key, withArgs) {
+    if (withArgs === undefined) return { translate: key };
+    return { translate: key, with: withArgs };
+}
+
+function presetLabelRaw(p) {
+    return p.labelKey ? { translate: p.labelKey } : { text: p.label };
+}
 
 // === Unit Conversion ===
 // 1 block = 1 meter, 20 ticks = 1 second => 1 block/tick = 20 m/s = 72 km/h
@@ -17,7 +27,8 @@ const BPT_TO_KMH = 72;
 const PRESETS = {
     normal: {
         id: "normal",
-        label: "原版常规",
+        label: "Vanilla+",
+        labelKey: "fm.preset.normal",
         hudCode: "NORM ",
         maxKmh: 72,              // 1.00 bpt (20.0 m/s), pure native rail physics, zero TP
         maxBpt: 1.0,
@@ -293,7 +304,7 @@ system.beforeEvents.startup.subscribe(({ customCommandRegistry }) => {
     customCommandRegistry.registerCommand(
         {
             name: "fm:fm",
-            description: "Faster Minecarts 速度档位切换 (normal|cr200|cr300|cr400|cr450|status)",
+            description: "fm.cmd.desc",
             permissionLevel: CommandPermissionLevel.Admin,
             optionalParameters: [{ type: CustomCommandParamType.Enum, name: "fm:preset" }],
             cheatsRequired: false
@@ -303,34 +314,44 @@ system.beforeEvents.startup.subscribe(({ customCommandRegistry }) => {
                 ? "status"
                 : String(presetArg).trim().toLowerCase();
 
+            const replySender = (rawMsg, plainFallback) => {
+                system.run(() => {
+                    const src = origin.sourceEntity;
+                    if (src && typeof src.sendMessage === "function") {
+                        try { src.sendMessage(rawMsg); } catch {}
+                    } else if (plainFallback) {
+                        console.info(plainFallback);
+                    }
+                });
+            };
+
             if (arg === "status" || arg === "") {
                 const p = getActivePreset();
-                return {
-                    status: CustomCommandStatus.Success,
-                    message: `§b[FasterMine] 当前档位: §e${p.label} (${p.id}) §7| 最高时速 §a${p.maxKmh} km/h §7| 可选: normal / cr200 / cr300 / cr400 / cr450`
-                };
+                replySender(
+                    tr("fm.cmd.status", { rawtext: [presetLabelRaw(p), { text: p.id }, { text: String(p.maxKmh) }] }),
+                    `[FasterMine] Active preset: ${p.label} (${p.id}, ${p.maxKmh} km/h)`
+                );
+                return { status: CustomCommandStatus.Success };
             }
 
             if (!PRESETS[arg]) {
-                return {
-                    status: CustomCommandStatus.Failure,
-                    message: "§c[FasterMine] 未知档位，请使用: /fm normal | cr200 | cr300 | cr400 | cr450 | status"
-                };
+                replySender(
+                    tr("fm.cmd.unknown"),
+                    "[FasterMine] Unknown preset. Usage: /fm normal | cr200 | cr300 | cr400 | cr450 | status"
+                );
+                return { status: CustomCommandStatus.Failure };
             }
 
             const target = PRESETS[arg];
             system.run(() => {
                 applyPreset(arg);
-                console.info(`[FasterMine] 档位已切换为 ${target.label} (${target.id}, ${target.maxKmh} km/h)`);
+                console.info(`[FasterMine] Preset switched to ${target.label} (${target.id}, ${target.maxKmh} km/h)`);
                 world.sendMessage(
-                    `§b[FasterMine] §a全局列车档位已切换为 §e${target.label} §7(最高 §e${target.maxKmh} km/h§7)`
+                    tr("fm.cmd.switched", { rawtext: [presetLabelRaw(target), { text: String(target.maxKmh) }] })
                 );
             });
 
-            return {
-                status: CustomCommandStatus.Success,
-                message: `§a[FasterMine] 正在切换至 ${target.label} (${target.maxKmh} km/h)...`
-            };
+            return { status: CustomCommandStatus.Success };
         }
     );
 });
@@ -361,26 +382,28 @@ system.afterEvents.scriptEventReceive.subscribe((ev) => {
     if (id === "fm:preset" && PRESETS[msg]) {
         applyPreset(msg);
         const target = getActivePreset();
-        world.sendMessage(`§b[FasterMine] §a档位已切换为 §e${target.label} §7(${target.maxKmh} km/h)`);
+        world.sendMessage(
+            tr("fm.cmd.switched", { rawtext: [presetLabelRaw(target), { text: String(target.maxKmh) }] })
+        );
     } else if (id === "fm:hud") {
         if (msg === "on" || msg === "true" || msg === "1") {
             hudEnabled = true;
-            world.sendMessage("§a[FasterMine] 仪表盘 HUD 已开启");
+            world.sendMessage(tr("fm.cmd.hud_on"));
         } else if (msg === "off" || msg === "false" || msg === "0") {
             hudEnabled = false;
-            world.sendMessage("§e[FasterMine] 仪表盘 HUD 已关闭");
+            world.sendMessage(tr("fm.cmd.hud_off"));
         }
     } else if (id === "fm:couple_any") {
         if (msg === "on" || msg === "true" || msg === "1") {
             coupleAnyMode = true;
-            console.info("[FasterMine] couple_any=ON (单人测试模式：允许吸附移动中的非玩家矿车)");
-            world.sendMessage("§a[FasterMine] 单人测试模式已开启：允许自动吸附前方移动中的空车/生物矿车");
+            console.info("[FasterMine] couple_any=ON (solo test mode: allow coupling moving non-player carts)");
+            world.sendMessage(tr("fm.cmd.couple_any_on"));
         } else if (msg === "off" || msg === "false" || msg === "0") {
             coupleAnyMode = false;
-            console.info("[FasterMine] couple_any=OFF (仅吸附前方玩家矿车)");
-            world.sendMessage("§e[FasterMine] 单人测试模式已关闭：恢复仅吸附前方玩家矿车");
+            console.info("[FasterMine] couple_any=OFF (player-occupied carts only)");
+            world.sendMessage(tr("fm.cmd.couple_any_off"));
         } else {
-            world.sendMessage("§c[FasterMine] 用法: /scriptevent fm:couple_any on|off");
+            world.sendMessage(tr("fm.cmd.couple_any_usage"));
         }
     }
 });
@@ -572,22 +595,22 @@ function sampleTrailBehind(leadSt, distBehind) {
 function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, decel, selfId, railCartMap) {
     let targetSpeed = Infinity;
     let sawDownhill = false;
-    let radarLabel = "直道巡航";
+    let radarLabel = "fm.radar.straight";
     let nearestHazardStep = Infinity;
     let wallStep = -1;
     let collisionRisk = null; // { type: "oncoming" | "stationary", step, other }
     let leadCartAhead = null; // { step, other, leadSpeed, coupleEligible }
 
-    const updateLimit = (limit, label4, step) => {
+    const updateLimit = (limit, labelKey, step) => {
         if (limit < targetSpeed) {
             targetSpeed = limit;
-            radarLabel = label4;
+            radarLabel = labelKey;
             nearestHazardStep = step;
         }
     };
 
     if (startRail.isCurve) {
-        updateLimit(TARGET_SPEED_CURVE, "弯道限速", 0);
+        updateLimit(TARGET_SPEED_CURVE, "fm.radar.curve_here", 0);
     }
 
     const [e0, e1] = RAIL_EXITS[startRail.dir];
@@ -606,10 +629,10 @@ function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, dec
         const slopeSign = moveDx * asc[0] + moveDz * asc[1];
         if (slopeSign > 0) {
             const cap = startRail.isPoweredGolden ? TARGET_SPEED_UPHILL_POWERED : TARGET_SPEED_UPHILL;
-            updateLimit(cap, startRail.isPoweredGolden ? "动力上坡" : "普通上坡", 0);
+            updateLimit(cap, startRail.isPoweredGolden ? "fm.radar.uphill_pwr" : "fm.radar.uphill", 0);
         } else if (slopeSign < 0) {
             sawDownhill = true;
-            updateLimit(TARGET_SPEED_DOWNHILL, "下坡控速", 0);
+            updateLimit(TARGET_SPEED_DOWNHILL, "fm.radar.downhill_here", 0);
         }
     }
 
@@ -638,12 +661,12 @@ function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, dec
             clearStraightOpen = false;
             const endBlock = safeGetBlock(dim, nx, expectedY, nz);
             if (endBlock === undefined) {
-                updateLimit(applyKinematicLimit(TARGET_SPEED_UNLOADED, step, decel), "区块加载", step);
+                updateLimit(applyKinematicLimit(TARGET_SPEED_UNLOADED, step, decel), "fm.radar.chunk", step);
             } else if (isSolidObstacle(endBlock)) {
                 const railAbove = getRailInfo(dim, nx, expectedY + 1, nz);
                 if (curRail.isFlatStraight && !railAbove) {
                     wallStep = step;
-                    updateLimit(applyKinematicLimit(TARGET_SPEED_PLAYER_WALL, step, decel), "前方终点", step);
+                    updateLimit(applyKinematicLimit(TARGET_SPEED_PLAYER_WALL, step, decel), "fm.radar.terminal", step);
                 }
             }
             break;
@@ -686,13 +709,13 @@ function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, dec
                         // Head-on oncoming cart: halve braking distance to account for closing speed!
                         collisionRisk = { type: "oncoming", step, other };
                         const effectiveStep = Math.max(1, Math.floor((step - 1) * 0.5));
-                        updateLimit(applyKinematicLimit(TARGET_SPEED_PLAYER_WALL, effectiveStep, decel), "对向来车", effectiveStep);
+                        updateLimit(applyKinematicLimit(TARGET_SPEED_PLAYER_WALL, effectiveStep, decel), "fm.radar.oncoming", effectiveStep);
                         break;
                     } else if (Math.abs(vParallel) <= 0.035 && other.speed <= 0.05) {
                         // Stationary cart blocking the rail ahead
                         collisionRisk = { type: "stationary", step, other };
                         const effectiveStep = Math.max(1, step - 1);
-                        updateLimit(applyKinematicLimit(TARGET_SPEED_PLAYER_WALL, effectiveStep, decel), "前方占线", effectiveStep);
+                        updateLimit(applyKinematicLimit(TARGET_SPEED_PLAYER_WALL, effectiveStep, decel), "fm.radar.occupied", effectiveStep);
                         break;
                     } else if (!leadCartAhead) {
                         // Same-direction cart ahead (ACC car-following or auto-coupling!)
@@ -708,7 +731,7 @@ function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, dec
                             const accCap = step > COUPLE_ENGAGE_STEP
                                 ? Math.sqrt(leadSpeed * leadSpeed + 2 * 0.10 * (step - COUPLE_ENGAGE_STEP))
                                 : leadSpeed + 0.04;
-                            updateLimit(accCap, "前方编组", step);
+                            updateLimit(accCap, "fm.radar.couple_ahead", step);
                         } else {
                             // Non-player slow freight/mob cart: 3-zone ACC car-following with powered-rail compensation
                             const poweredComp = startRail.isPoweredGolden ? 0.07 : 0.01;
@@ -722,7 +745,7 @@ function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, dec
                                 const gapPenalty = Math.max(0, (ACC_TARGET_GAP - step) * 0.04);
                                 accCap = Math.max(0.03, leadSpeed - poweredComp - gapPenalty);
                             }
-                            updateLimit(accCap, "跟随慢车", step);
+                            updateLimit(accCap, "fm.radar.slow_cart", step);
                         }
                     }
                 }
@@ -745,11 +768,11 @@ function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, dec
         }
 
         if (nextRail.isUnpoweredGolden) {
-            updateLimit(applyKinematicLimit(TARGET_SPEED_STATION, step, decel), "前方减速", step);
+            updateLimit(applyKinematicLimit(TARGET_SPEED_STATION, step, decel), "fm.radar.brake_rail", step);
         }
 
         if (nextRail.isCurve || isMisaligned) {
-            updateLimit(applyKinematicLimit(TARGET_SPEED_CURVE, step, decel), "前方弯道", step);
+            updateLimit(applyKinematicLimit(TARGET_SPEED_CURVE, step, decel), "fm.radar.curve_ahead", step);
         }
 
         if (nextRail.isSlope) {
@@ -758,20 +781,20 @@ function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, dec
 
             if (slopeSign > 0) {
                 if (sawDownhill) {
-                    updateLimit(applyKinematicLimit(TARGET_SPEED_VALLEY, step, decel), "前方谷底", step);
+                    updateLimit(applyKinematicLimit(TARGET_SPEED_VALLEY, step, decel), "fm.radar.valley_ahead", step);
                 } else {
                     const uphillRaw = nextRail.isPoweredGolden
                         ? TARGET_SPEED_UPHILL_POWERED
                         : TARGET_SPEED_UPHILL;
-                    updateLimit(applyKinematicLimit(uphillRaw, step, decel), "前方上坡", step);
+                    updateLimit(applyKinematicLimit(uphillRaw, step, decel), "fm.radar.uphill_ahead", step);
                 }
             } else if (slopeSign < 0) {
                 sawDownhill = true;
-                updateLimit(applyKinematicLimit(TARGET_SPEED_DOWNHILL, step, decel), "前方下坡", step);
+                updateLimit(applyKinematicLimit(TARGET_SPEED_DOWNHILL, step, decel), "fm.radar.downhill_ahead", step);
             }
         } else if (droppedY) {
             sawDownhill = true;
-            updateLimit(applyKinematicLimit(TARGET_SPEED_DOWNHILL, step, decel), "前方落差", step);
+            updateLimit(applyKinematicLimit(TARGET_SPEED_DOWNHILL, step, decel), "fm.radar.drop_ahead", step);
         }
 
         curRail = nextRail;
@@ -1035,7 +1058,7 @@ function buildTpsSuffix(rider) {
     return "";
 }
 
-function showRiderHud(playerRiders, baseText, activeHudPlayers) {
+function showRiderHud(playerRiders, baseParts, activeHudPlayers) {
     if (!hudEnabled || playerRiders.length === 0) return;
 
     let pvpSync = null;
@@ -1060,7 +1083,8 @@ function showRiderHud(playerRiders, baseText, activeHudPlayers) {
             }
 
             const tpsSuffix = buildTpsSuffix(rider);
-            rider.onScreenDisplay.setActionBar(`${baseText}${tpsSuffix}`);
+            const rawtext = tpsSuffix ? [...baseParts, { text: tpsSuffix }] : baseParts;
+            rider.onScreenDisplay.setActionBar({ rawtext });
         } catch {
             // Ignore HUD errors
         }
@@ -1142,15 +1166,13 @@ function engageCollisionHold(cart, st, vel, rail, forwardDx, forwardDz, riskType
         externalHold
     };
 
-    const reasonText = riskType === "oncoming" ? "对向来车" : "前方占线";
+    const reasonKey = riskType === "oncoming" ? "fm.radar.oncoming" : "fm.radar.occupied";
+    const alertKey = riskType === "oncoming" ? "fm.msg.atp_oncoming" : "fm.msg.atp_occupied";
     playRiderSound(playerRiders, "note.pling", 0.55, 0.75);
-    notifyRiders(
-        playerRiders,
-        `§c[FasterMine] [!] 检测到${reasonText}，为了您的安全ATP已紧急启动。请下车处理！`
-    );
+    notifyRiders(playerRiders, tr(alertKey));
     showRiderHud(
         playerRiders,
-        formatDebugHud(0, 0, preset, "ATP", "§c", "碰撞驻停", "§c", reasonText, 0, "§c"),
+        formatDebugHud(0, 0, preset, "ATP", "§c", "fm.phase.collision_hold", "§c", reasonKey, 0, "§c"),
         activeHudPlayers
     );
 }
@@ -1166,12 +1188,9 @@ function resetHsrState(st, withCooldown = false) {
 }
 
 /**
- * Professional railway signaling cockpit HUD with strictly constant width (no §l bold bleed, no ? tofu):
- *   » 350 km/h (097.2 m/s | 4.86格/t) | TP /高速巡航 | 目标350 | 直道巡航(直44格) [| TPS:20 MSPT:50]
- *   » 028 km/h (007.8 m/s | 0.39格/t) | ACC/自动跟车 | 目标160 | 跟随慢车(直04格) [| TPS:20 MSPT:50]
- *   » 120 km/h (033.3 m/s | 1.67格/t) | ATP/列控制动 | 目标350 | 前方弯道(直11格) [| TPS:20 MSPT:50]
+ * Professional railway signaling cockpit HUD built as RawMessage parts for native multi-language rendering.
  */
-function formatDebugHud(kmhNum, realBpt, preset, sysMode3, sysColor, phase4, phaseColor, radar4, straightCount, speedColor) {
+function formatDebugHud(kmhNum, realBpt, preset, sysMode3, sysColor, phaseKey, phaseColor, radarKey, straightCount, speedColor, phaseWith) {
     const sCol = speedColor || "§e";
     const mCol = sysColor || "§a";
     const pCol = phaseColor || "§a";
@@ -1180,7 +1199,19 @@ function formatDebugHud(kmhNum, realBpt, preset, sysMode3, sysColor, phase4, pha
     const bpt = Math.max(0, realBpt).toFixed(2).padStart(4, "0");
     const cap = padNum(preset.maxKmh, 3);
     const dist = padNum(Math.min(99, Math.max(0, straightCount)), 2);
-    return `§b» §r${sCol}${spd} km/h §7(${ms} m/s | ${bpt}格/t) §f| ${mCol}${sysMode3}§7/${pCol}${phase4} §f| 目标§e${cap} §7| ${radar4}(直${dist}格)`;
+    return [
+        { text: `§b» §r${sCol}${spd} km/h §7(${ms} m/s | ${bpt}` },
+        tr("fm.hud.bpt_unit"),
+        { text: `) §f| ${mCol}${sysMode3}§7/${pCol}` },
+        tr(phaseKey, phaseWith),
+        { text: " §f| " },
+        tr("fm.hud.target"),
+        { text: `§e${cap} §7| ` },
+        tr(radarKey),
+        { text: "(" },
+        tr("fm.hud.straight", [dist]),
+        { text: ")" }
+    ];
 }
 
 /**
@@ -1202,12 +1233,12 @@ function processCoupledFollower(dim, cart, st, vel, playerRiders, preset, tick, 
     };
 
     if (!leadSnap || !leadSt) {
-        detach("§e[FasterMine] 前方列车离开范围，编组已自动解挂。");
+        detach(tr("fm.msg.detach_range"));
         return false;
     }
 
     if (!coupleAnyMode && !leadSnap.hasPlayer) {
-        detach("§e[FasterMine] 前方玩家已下车，编组自动解挂并转入防碰撞模式！");
+        detach(tr("fm.msg.detach_dismount"));
         return false;
     }
 
@@ -1227,10 +1258,10 @@ function processCoupledFollower(dim, cart, st, vel, playerRiders, preset, tick, 
                 cart.tryTeleport({ x: holdTarget.x, y: holdTarget.y, z: holdTarget.z }, { keepVelocity: false, checkForBlocks: false });
             } catch {}
         }
-        const phase4 = leadSt.collisionHold ? "编组急停" : "编组驻停";
-        const radar4 = leadSt.collisionHold ? "前车避险" : "前车到站";
+        const phaseKey = leadSt.collisionHold ? "fm.phase.coupled_emerg" : "fm.phase.coupled_stop";
+        const radarKey = leadSt.collisionHold ? "fm.radar.lead_emerg" : "fm.radar.lead_stop";
         const pCol = leadSt.collisionHold ? "§c" : "§b";
-        showRiderHud(playerRiders, formatDebugHud(0, 0, preset, "ACC", "§b", phase4, pCol, radar4, 0, "§b"), activeHudPlayers);
+        showRiderHud(playerRiders, formatDebugHud(0, 0, preset, "ACC", "§b", phaseKey, pCol, radarKey, 0, "§b"), activeHudPlayers);
         return true;
     }
 
@@ -1240,7 +1271,7 @@ function processCoupledFollower(dim, cart, st, vel, playerRiders, preset, tick, 
         // Lead cart just started moving; gently wait one tick
         const leadDist = Math.hypot(leadSnap.x - loc.x, leadSnap.z - loc.z);
         if (leadDist > COUPLE_MAX_DETACH_ERR) {
-            detach("§e[FasterMine] 编组车距过大，已自动解挂。");
+            detach(tr("fm.msg.detach_gap"));
             return false;
         }
         return true;
@@ -1252,7 +1283,7 @@ function processCoupledFollower(dim, cart, st, vel, playerRiders, preset, tick, 
     const errDist = Math.hypot(errX, errZ);
 
     if (errDist > COUPLE_MAX_DETACH_ERR) {
-        detach("§e[FasterMine] 前方列车脱离轨道，编组已自动解挂。");
+        detach(tr("fm.msg.detach_derail"));
         return false;
     }
 
@@ -1282,7 +1313,7 @@ function processCoupledFollower(dim, cart, st, vel, playerRiders, preset, tick, 
     );
 
     if (!ok) {
-        detach("§e[FasterMine] 编组同步受阻，已自动解挂。");
+        detach(tr("fm.msg.detach_blocked"));
         return false;
     }
 
@@ -1304,7 +1335,7 @@ function processCoupledFollower(dim, cart, st, vel, playerRiders, preset, tick, 
     const gapBlocks = Math.round(Math.hypot(leadSnap.x - destX, leadSnap.z - destZ));
     showRiderHud(
         playerRiders,
-        formatDebugHud(st.smoothKmh, leadSpeed, preset, "ACC", "§b", "编组吸附", "§b", "跟随前车", gapBlocks, "§b"),
+        formatDebugHud(st.smoothKmh, leadSpeed, preset, "ACC", "§b", "fm.phase.coupled_cruise", "§b", "fm.radar.follow_lead", gapBlocks, "§b"),
         activeHudPlayers
     );
     updateRidersWindSound(playerRiders, st.smoothKmh, tick, activeWindPlayers);
@@ -1465,7 +1496,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
 
         if (!stillBlocked) {
             st.collisionHold = null;
-            notifyRiders(playerRiders, "§a[FasterMine] 前方碰撞风险已解除，列车恢复通行！");
+            notifyRiders(playerRiders, tr("fm.msg.atp_clear"));
         } else {
             resetHsrState(st);
             st.smoothKmh = 0;
@@ -1492,10 +1523,10 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
             }
             const blink = Math.floor(tick / 6) % 2 === 0;
             const pCol = blink ? "§c" : "§e";
-            const radar4 = hold.type === "oncoming" ? "对向来车" : "前方占线";
+            const radarKey = hold.type === "oncoming" ? "fm.radar.oncoming" : "fm.radar.occupied";
             showRiderHud(
                 playerRiders,
-                formatDebugHud(0, 0, preset, "ATP", "§c", "碰撞驻停", pCol, radar4, 0, "§c"),
+                formatDebugHud(0, 0, preset, "ATP", "§c", "fm.phase.collision_hold", pCol, radarKey, 0, "§c"),
                 activeHudPlayers
             );
             return;
@@ -1526,7 +1557,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
             }
             showRiderHud(
                 playerRiders,
-                formatDebugHud(0, 0, preset, "ATP", "§e", "终点驻停", "§e", "下车解除", 0, "§7"),
+                formatDebugHud(0, 0, preset, "ATP", "§e", "fm.phase.term_hold", "§e", "fm.radar.dismount", 0, "§7"),
                 activeHudPlayers
             );
             return;
@@ -1537,7 +1568,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
             zeroCartVelocity(cart, vel);
             showRiderHud(
                 playerRiders,
-                formatDebugHud(0, 0, preset, "ATP", "§a", "终点停靠", "§a", "平稳停靠", 0, "§7"),
+                formatDebugHud(0, 0, preset, "ATP", "§a", "fm.phase.term_stop", "§a", "fm.radar.soft_stop", 0, "§7"),
                 activeHudPlayers
             );
             return;
@@ -1553,7 +1584,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         if (velSpeed > 0.05) {
             showRiderHud(
                 playerRiders,
-                formatDebugHud(st.smoothKmh, realBpt, preset, "ATO", "§7", "离轨滑行", "§7", "轨道脱离", 0, "§f"),
+                formatDebugHud(st.smoothKmh, realBpt, preset, "ATO", "§7", "fm.phase.off_rail", "§7", "fm.radar.derailed", 0, "§f"),
                 activeHudPlayers
             );
         }
@@ -1584,9 +1615,9 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
                     preset,
                     "ATP",
                     startRail.isPoweredGolden ? "§e" : "§a",
-                    startRail.isPoweredGolden ? "终点驻停" : "终点停靠",
+                    startRail.isPoweredGolden ? "fm.phase.term_hold" : "fm.phase.term_stop",
                     startRail.isPoweredGolden ? "§e" : "§a",
-                    startRail.isPoweredGolden ? "下车解除" : "拦截回弹",
+                    startRail.isPoweredGolden ? "fm.radar.dismount" : "fm.radar.anti_bounce",
                     0,
                     "§7"
                 );
@@ -1628,7 +1659,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
             zeroCartVelocity(cart, vel);
             showRiderHud(
                 playerRiders,
-                formatDebugHud(0, 0, preset, "ACC", "§b", "自动跟车", "§b", "跟随慢车", 2, "§b"),
+                formatDebugHud(0, 0, preset, "ACC", "§b", "fm.phase.acc_follow", "§b", "fm.radar.slow_cart", 2, "§b"),
                 activeHudPlayers
             );
             return;
@@ -1650,7 +1681,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         st.wasOnFlatStraight = startRail.isFlatStraight;
         showRiderHud(
             playerRiders,
-            formatDebugHud(0, 0, preset, "ATO", "§7", "车辆待机", "§7", "轨道就绪", 0, "§7"),
+            formatDebugHud(0, 0, preset, "ATO", "§7", "fm.phase.standby", "§7", "fm.radar.rail_ready", 0, "§7"),
             activeHudPlayers
         );
         return;
@@ -1721,7 +1752,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
                 st.coupledSpeed = leadCartAhead.leadSpeed;
                 resetHsrState(st);
                 playRiderSound(playerRiders, "note.chime", 0.45, 1.80);
-                notifyRiders(playerRiders, "§b[FasterMine] §a已与前方列车自动重联吸附，保持恒定编组行驶！");
+                notifyRiders(playerRiders, tr("fm.msg.coupled"));
                 const handled = processCoupledFollower(
                     dim, cart, st, vel, playerRiders, preset, tick, cartSnapById, activeHudPlayers, activeWindPlayers
                 );
@@ -1735,7 +1766,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
             zeroCartVelocity(cart, vel);
             showRiderHud(
                 playerRiders,
-                formatDebugHud(0, 0, preset, "ACC", "§b", "自动跟车", "§b", "跟随慢车", Math.round(distToLead), "§b"),
+                formatDebugHud(0, 0, preset, "ACC", "§b", "fm.phase.acc_follow", "§b", "fm.radar.slow_cart", Math.round(distToLead), "§b"),
                 activeHudPlayers
             );
             return;
@@ -1751,7 +1782,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
             st.lastGovernedSpeed = crawlCap;
             showRiderHud(
                 playerRiders,
-                formatDebugHud(st.smoothKmh, realBpt, preset, "ACC", "§b", "自动跟车", "§b", "跟随慢车", Math.round(distToLead), "§b"),
+                formatDebugHud(st.smoothKmh, realBpt, preset, "ACC", "§b", "fm.phase.acc_follow", "§b", "fm.radar.slow_cart", Math.round(distToLead), "§b"),
                 activeHudPlayers
             );
             return;
@@ -1774,9 +1805,9 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
                 preset,
                 "ATP",
                 startRail.isPoweredGolden ? "§e" : "§a",
-                startRail.isPoweredGolden ? "终点驻停" : "终点停靠",
+                startRail.isPoweredGolden ? "fm.phase.term_hold" : "fm.phase.term_stop",
                 startRail.isPoweredGolden ? "§e" : "§a",
-                startRail.isPoweredGolden ? "下车解除" : "平稳停靠",
+                startRail.isPoweredGolden ? "fm.radar.dismount" : "fm.radar.soft_stop",
                 0,
                 "§7"
             );
@@ -1791,38 +1822,38 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         applyGentleBrake(cart, vel, velSpeed, TARGET_SPEED_PLAYER_WALL, true);
         showRiderHud(
             playerRiders,
-            formatDebugHud(st.smoothKmh, realBpt, preset, "ATP", "§c", "终点强刹", "§c", "前方终点", clearStraightCount, "§c"),
+            formatDebugHud(st.smoothKmh, realBpt, preset, "ATP", "§c", "fm.phase.term_brake", "§c", "fm.radar.terminal", clearStraightCount, "§c"),
             activeHudPlayers
         );
         return;
     }
 
     // Unified ACC state indicator: when following a lead cart (without a higher-priority collision/wall emergency),
-    // keep speedometer & mode steadily Cyan (`§b`) with `ACC/自动跟车` or `ACC/编组追平` so it NEVER flickers red/yellow!
+    // keep speedometer & mode steadily Cyan (`§b`) so it NEVER flickers red/yellow!
     const isAccControlling = Boolean(
         leadCartAhead &&
         !collisionRisk &&
-        (radarLabel === "跟随慢车" || radarLabel === "前方编组" || leadCartAhead.step <= 8)
+        (radarLabel === "fm.radar.slow_cart" || radarLabel === "fm.radar.couple_ahead" || leadCartAhead.step <= 8)
     );
 
     const resolveNativeHudState = (isBraking, actResult, capSpeed) => {
         if (collisionRisk && isBraking) {
-            return { sys: "ATP", mCol: "§c", phase4: "紧急制动", pCol: "§c", sCol: "§c", count: clearStraightCount };
+            return { sys: "ATP", mCol: "§c", phase4: "fm.phase.emerg_brake", pCol: "§c", sCol: "§c", count: clearStraightCount };
         }
         if (isAccControlling) {
-            const accPhase = leadCartAhead.coupleEligible ? "编组追平" : "自动跟车";
+            const accPhase = leadCartAhead.coupleEligible ? "fm.phase.acc_match" : "fm.phase.acc_follow";
             return { sys: "ACC", mCol: "§b", phase4: accPhase, pCol: "§b", sCol: "§b", count: leadCartAhead.step };
         }
         if (isBraking) {
-            return { sys: "ATP", mCol: "§c", phase4: "列控制动", pCol: "§c", sCol: "§c", count: clearStraightCount };
+            return { sys: "ATP", mCol: "§c", phase4: "fm.phase.atp_brake", pCol: "§c", sCol: "§c", count: clearStraightCount };
         }
         if (!startRail.isFlatStraight) {
-            return { sys: "ATP", mCol: "§f", phase4: "轨道控速", pCol: "§f", sCol: "§f", count: clearStraightCount };
+            return { sys: "ATP", mCol: "§f", phase4: "fm.phase.rail_limit", pCol: "§f", sCol: "§f", count: clearStraightCount };
         }
         if (actResult === "smooth_accel" && velSpeed < capSpeed - 0.04) {
-            return { sys: "ATO", mCol: "§e", phase4: "平滑提速", pCol: "§e", sCol: "§e", count: clearStraightCount };
+            return { sys: "ATO", mCol: "§e", phase4: "fm.phase.smooth_accel", pCol: "§e", sCol: "§e", count: clearStraightCount };
         }
-        return { sys: "ATO", mCol: "§a", phase4: "常规巡航", pCol: "§a", sCol: "§e", count: clearStraightCount };
+        return { sys: "ATO", mCol: "§a", phase4: "fm.phase.regular_cruise", pCol: "§a", sCol: "§e", count: clearStraightCount };
     };
 
     // === Preset: NORMAL (72 km/h pure native rail physics, zero TP, global smooth accel) ===
@@ -1931,7 +1962,6 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         }
         const blink = Math.floor(tick / 5) % 2 === 0;
         const pCol = blink ? "§e" : "§c";
-        const phase4 = `倒数0${secLeft}秒`;
 
         if (st.countdownTicks <= 0) {
             st.hsrPhase = "accel";
@@ -1941,7 +1971,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
 
         showRiderHud(
             playerRiders,
-            formatDebugHud(st.smoothKmh, realBpt, preset, "ATO", "§e", phase4, pCol, radarLabel, clearStraightCount, "§f"),
+            formatDebugHud(st.smoothKmh, realBpt, preset, "ATO", "§e", "fm.phase.countdown", pCol, radarLabel, clearStraightCount, "§f", [String(secLeft)]),
             activeHudPlayers
         );
         return;
@@ -1960,7 +1990,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         st.hsrPhase = "accel";
         sysMode3 = "TP";
         mCol = "§e";
-        phase4 = "正在提速";
+        phase4 = "fm.phase.hsr_accel";
         pCol = "§e";
         sCol = "§e";
     } else if (prevSpeed > safeLimit + 0.05) {
@@ -1968,13 +1998,13 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         if (isAccControlling) {
             sysMode3 = "ACC";
             mCol = "§b";
-            phase4 = leadCartAhead.coupleEligible ? "编组追平" : "自动跟车";
+            phase4 = leadCartAhead.coupleEligible ? "fm.phase.acc_match" : "fm.phase.acc_follow";
             pCol = "§b";
             sCol = "§b";
         } else {
             sysMode3 = "ATP";
             mCol = "§c";
-            phase4 = collisionRisk ? "紧急制动" : "列控制动";
+            phase4 = collisionRisk ? "fm.phase.emerg_brake" : "fm.phase.atp_brake";
             pCol = "§c";
             sCol = "§c";
         }
@@ -1983,7 +2013,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         st.hsrPhase = "cruise";
         sysMode3 = "TP";
         mCol = "§a";
-        phase4 = "高速巡航";
+        phase4 = "fm.phase.hsr_cruise";
         pCol = "§a";
         sCol = "§a";
     }
@@ -1999,8 +2029,8 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         const exitSys = isAccControlling ? "ACC" : "ATP";
         const exitCol = isAccControlling ? "§b" : "§c";
         const exitPhase = isAccControlling
-            ? (leadCartAhead.coupleEligible ? "编组追平" : "自动跟车")
-            : (collisionRisk ? "紧急制动" : "列控制动");
+            ? (leadCartAhead.coupleEligible ? "fm.phase.acc_match" : "fm.phase.acc_follow")
+            : (collisionRisk ? "fm.phase.emerg_brake" : "fm.phase.atp_brake");
         showRiderHud(
             playerRiders,
             formatDebugHud(st.smoothKmh, realBpt, preset, exitSys, exitCol, exitPhase, exitCol, radarLabel, clearStraightCount, exitCol),
@@ -2045,7 +2075,7 @@ function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activ
         }
         showRiderHud(
             playerRiders,
-            formatDebugHud(st.smoothKmh, realBpt, preset, "ATP", "§e", "等待区块", "§e", "区块加载", clearStraightCount, "§e"),
+            formatDebugHud(st.smoothKmh, realBpt, preset, "ATP", "§e", "fm.phase.chunk_wait", "§e", "fm.radar.chunk", clearStraightCount, "§e"),
             activeHudPlayers
         );
     }

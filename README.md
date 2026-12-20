@@ -20,11 +20,13 @@ A lightweight Minecraft Bedrock Edition behavior pack that upgrades vanilla rail
 * **1D Track Radar & Smooth Urban Acceleration**: Supports all rail types (`rail`, `golden_rail`, `detector_rail`, `activator_rail`) across Overworld, Nether, and The End. Enforces smooth global acceleration and comfort braking on twisty urban tracks, and triggers a 3-second flashing countdown with speed-scaled wind audio on long straight mainlines of at least 20 blocks.
 * **Zero Idle Overhead & Redstone-Safe**: Empty, mob, and utility minecarts stay at vanilla `0.4` (`8 m/s`) speed with vanilla bounce mechanics. When no players are riding minecarts, the script performs zero entity queries and zero block lookups.
 * **Signaling Dashboard**: Constant-width Actionbar telemetry showing `ATO`, `TP`, `ATP`, and `ACC` modes, forward status, and live speed.
+* **Multi-Language Support**: Native Bedrock client localization covering English, Simplified Chinese, and Traditional Chinese, automatically matching each player's client language.
 
 ## Requirements
 
 * **Minecraft Bedrock Edition `1.26.0+`** using stable `@minecraft/server@2.2.0` Custom Commands. **No Beta APIs or Experimental toggles required.**
 * Declares `metadata.product_type: "addon"` to keep achievements enabled on survival worlds and Realms, and is safe to add or remove anytime.
+* Install `.mcaddon` for standalone use to import both the behavior pack and the lightweight localization resource pack together. Server packs that already include `fm.*` keys in their own resource pack can install the BP-only `.mcpack`.
 
 ## License
 
