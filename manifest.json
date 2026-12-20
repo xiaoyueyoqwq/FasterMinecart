@@ -2,11 +2,11 @@
   "format_version": 2,
   "header": {
     "name": "Faster Minecarts",
-    "description": "基岩版高速铁路 Add-On（/fm 档位切换 CR200/CR300/CR400/CR450 + 智能列控防脱轨防回弹） v2.0.0",
+    "description": "基岩版高速铁路 Add-On：CR200/300/400/450 档位、ATP 防碰撞与 ACC 自动编组吸附 §7v2.1.0",
     "uuid": "7df3133c-725c-44ca-8cf0-d5482bdf9311",
     "version": [
       2,
-      0,
+      1,
       0
     ],
     "min_engine_version": [
@@ -21,7 +21,7 @@
       "uuid": "fe4399e6-76b6-423e-abe6-293d5356b509",
       "version": [
         2,
-        0,
+        1,
         0
       ]
     },
@@ -32,7 +32,7 @@
       "uuid": "6aa082be-9217-4b8e-8a1a-3456689abcde",
       "version": [
         2,
-        0,
+        1,
         0
       ]
     }
@@ -44,6 +44,10 @@
     }
   ],
   "metadata": {
+    "authors": [
+      "xiaoyueyoqwq"
+    ],
+    "url": "https://github.com/xiaoyueyoqwq/FasterMinecart",
     "product_type": "addon"
   }
 }

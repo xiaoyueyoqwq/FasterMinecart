@@ -1,25 +1,27 @@
-# Faster Minecarts (Bedrock Add-On v2.0.0)
+# Faster Minecarts
 
-A lightweight Minecraft Bedrock Edition behavior pack that turns vanilla rails into a full **High-Speed Rail (HSR)** network — complete with real-world Fuxing EMU speed tiers, 1D connected track radar, Automatic Train Protection (ATP), smooth global acceleration, and 100% vanilla compatibility for redstone machines.
+A lightweight Minecraft Bedrock Edition behavior pack that upgrades vanilla rails into a full **High-Speed Rail** network, with Fuxing EMU speed tiers, 1D connected track radar, Automatic Train Protection anti-collision, Adaptive Cruise Control car-following and auto-coupling, and full vanilla compatibility for redstone contraptions.
 
 ## Features
 
-* **Real-World Speed Presets (`/fm`)**: Switch global speed tiers live in-game (no cheats or Beta APIs required; saved persistently to the world):
-  * `/fm normal` — **72 km/h** (`20.0 m/s`, `1.00 bpt`) — Pure native rail physics, zero teleport cruise.
-  * `/fm cr200` *(Default)* — **160 km/h** (`44.4 m/s`, `2.22 bpt`) — CR200J operating speed; ideal for Realms and standard servers.
-  * `/fm cr300` — **250 km/h** (`69.4 m/s`, `3.47 bpt`) — CR300AF/BF operating speed; sweet spot for self-hosted BDS servers.
-  * `/fm cr400` — **350 km/h** (`97.2 m/s`, `4.86 bpt`) — CR400AF/BF operating speed; for high-performance servers.
-  * `/fm cr450` — **400 km/h** (`111.1 m/s`, `5.56 bpt`) — CR450 operating speed; requires fast server chunk I/O.
-  * `/fm status` — Show active speed preset.
-* **1D Connected Rail Path Radar & ATP**: Traces connected tracks ahead across **all rail types** (`rail`, `golden_rail`, `detector_rail`, `activator_rail`) and **all dimensions** (Overworld, Nether, The End). Automatically applies kinematic braking before curves, 45° diagonal tracks, uphill/downhill slopes, V-shaped valleys, unpowered brake rails, and unloaded chunk boundaries — with zero interference from parallel tracks.
-* **3-Second Pre-Launch Countdown & Smooth Acceleration**: On long straight mainlines (`>= 20` consecutive straight flat rails), holds regular `72 km/h` cruise for a 3-second flashing cockpit countdown (`倒数03秒` → `01秒`) before smoothly ramping up to HSR cruise with speed-scaled wind roar (`elytra.loop`). On twisty urban tracks, enforces gentle global acceleration and comfort braking with no false countdown spam.
-* **Player-Only HSR & 100% Redstone-Safe Empty Carts**: Empty minecarts, mob minecarts, and utility minecarts stay at pure vanilla `0.4` (`8 m/s`) speed with vanilla bounce mechanics so redstone contraptions are never broken.
-* **Terminal Anti-Rebound & Dismount Handbrake**: Player-occupied minecarts softly park at dead-end walls instead of bouncing backwards, and briefly lock against accidental hitbox pushes when a player dismounts.
-* **Fixed-Width Cockpit Dashboard**: Constant-width Actionbar telemetry (`km/h`, `m/s`, `格/t`, preset/phase, forward track radar).
+* **Real-World Speed Presets via `/fm`**: Switch global speed tiers live in-game without cheats or Beta APIs. Requires Admin permission and persists across restarts:
+  * `/fm normal` — **72 km/h**, `20.0 m/s` (`1.00 bpt`). Pure native rail physics, zero teleport cruise.
+  * `/fm cr200` — **160 km/h**, `44.4 m/s` (`2.22 bpt`). Default preset, ideal for Realms and standard servers.
+  * `/fm cr300` — **250 km/h**, `69.4 m/s` (`3.47 bpt`). Sweet spot for self-hosted BDS servers.
+  * `/fm cr400` — **350 km/h**, `97.2 m/s` (`4.86 bpt`). For high-performance servers.
+  * `/fm cr450` — **400 km/h**, `111.1 m/s` (`5.56 bpt`). Requires fast server chunk I/O.
+  * `/fm status` — Show the active speed preset.
+* **ATP Anti-Collision System**: Traces connected rails ahead across all minecart variants (`minecart`, `chest_minecart`, `hopper_minecart`, `tnt_minecart`) to detect oncoming head-on traffic and stationary blockages while ignoring adjacent parallel tracks. Automatically brakes and holds clear of contact, halting imminent oncoming empty or freight carts to prevent bounce-backs.
+* **ACC Car-Following & Multi-Car Auto-Coupling**:
+  * **Player Auto-Coupling**: Catching up to another player on the same line smoothly matches speed and locks onto their 3D trail at `1.85` blocks spacing, riding curves, slopes, and high-speed cruise together in formation.
+  * **Slow Cart Following**: Catching up to non-player freight or mob carts maintains a safe powered-rail-compensated gap without bumping or disrupting redstone contraptions.
+* **1D Track Radar & Smooth Urban Acceleration**: Supports all rail types (`rail`, `golden_rail`, `detector_rail`, `activator_rail`) across Overworld, Nether, and The End. Enforces smooth global acceleration and comfort braking on twisty urban tracks, and triggers a 3-second flashing countdown with speed-scaled wind audio on long straight mainlines of at least 20 blocks.
+* **Zero Idle Overhead & Redstone-Safe**: Empty, mob, and utility minecarts stay at vanilla `0.4` (`8 m/s`) speed with vanilla bounce mechanics. When no players are riding minecarts, the script performs zero entity queries and zero block lookups.
+* **Signaling Dashboard**: Constant-width Actionbar telemetry showing `ATO`, `TP`, `ATP`, and `ACC` modes, forward status, and live speed.
 
 ## Requirements
 
-* **Minecraft Bedrock Edition `1.26.0+`** (uses stable `@minecraft/server@2.2.0` Custom Commands — **NO Beta APIs or Experimental toggles required**).
+* **Minecraft Bedrock Edition `1.26.0+`** using stable `@minecraft/server@2.2.0` Custom Commands. **No Beta APIs or Experimental toggles required.**
 * Safe to add or remove anytime on existing worlds.
 
 ## License

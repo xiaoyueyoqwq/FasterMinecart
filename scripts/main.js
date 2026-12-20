@@ -6,7 +6,7 @@ import {
     CustomCommandStatus
 } from "@minecraft/server";
 
-console.info("\u001b[32m[FasterMine] Release v2.0.0 - High-Speed Rail System Ready!\u001b[0m");
+console.info("\u001b[32m[FasterMine] Release v2.1.0 - HSR + ATP Anti-Collision + Auto-Coupling Ready!\u001b[0m");
 
 // === Unit Conversion ===
 // 1 block = 1 meter, 20 ticks = 1 second => 1 block/tick = 20 m/s = 72 km/h
@@ -65,8 +65,9 @@ const PRESETS = {
 const PRESET_DP_KEY = "fm:preset";
 const HUD_ACTIVE_TAG = "fm_hud_active";
 
-let activePresetId = "cr200"; // Default: Realm-safe CR200 (200 km/h)
+let activePresetId = "cr200"; // Default: Realm-safe CR200 (160 km/h)
 let hudEnabled = true;
+let coupleAnyMode = false;    // Solo test toggle via /scriptevent fm:couple_any on|off (default: player-only)
 
 function getActivePreset() {
     return PRESETS[activePresetId] || PRESETS.cr200;
@@ -95,13 +96,13 @@ function applyPreset(presetId) {
     return true;
 }
 
-// === Safety & ATP (Automatic Train Protection) Constants ===
-const PLAYER_SCAN_DISTANCE = 48;
+// === Safety, ATP & Coupling Constants ===
+const PLAYER_SCAN_DISTANCE = 64;           // Covers full 58-block radar for oncoming/stationary carts
 const MIN_LOOKAHEAD_STEPS = 24;            // Always scans past HSR_ENTRY_MIN_STRAIGHT (20 blocks) even at 72 km/h
 const MAX_LOOKAHEAD_STEPS = 58;            // Covers full CR450 braking runway inside tick-distance=4 (64 blocks)
 
 const SAFE_BUFFER_BLOCKS = 4;
-const BRAKE_DECEL_NATIVE = 0.08;           // Silky comfort braking curve for urban & native cruising (~10 blocks smooth glide)
+const BRAKE_DECEL_NATIVE = 0.08;           // Silky comfort braking curve for urban & native cruising
 const BRAKE_DECEL_TP = 0.35;               // Kinematic braking curve ONLY while actively in TP high-speed cruise
 const MAX_SINGLE_TICK_BRAKE = 0.35;        // Smooth outside buffer; immediate full brake inside SAFE_BUFFER_BLOCKS
 
@@ -113,7 +114,7 @@ const GLOBAL_ACCEL_MAINLINE = 0.022;       // ~32 km/h/s on open straight tracks
 const CRUISE_ENGAGE_SPEED = 0.35;          // Minimum speed before regular cruise kicks in
 const REGULAR_CRUISE_BPT = 1.00;           // 72 km/h regular cruise held during 3s pre-HSR countdown
 const HSR_COUNTDOWN_TICKS = 60;            // 3.0s (60 ticks) flashing countdown before HSR ramp-up
-const HSR_ENTRY_MIN_STRAIGHT = 20;         // Minimum straight blocks ahead required to start HSR countdown (prevents urban false triggers)
+const HSR_ENTRY_MIN_STRAIGHT = 20;         // Minimum straight blocks ahead required to start HSR countdown
 const HSR_COUNTDOWN_MIN_STRAIGHT = 14;     // Abort countdown if straight runway shrinks below 14 blocks
 const HSR_ENTRY_MIN_SPEED = 0.65;          // Must already be cruising smoothly before entering countdown
 const HSR_ENTRY_STABLE_TICKS = 10;         // Must stay on stable straight track for 0.5s before countdown starts
@@ -124,12 +125,26 @@ const TARGET_SPEED_CURVE = 0.30;           // 90° curves, 45° diagonal zigzags
 const TARGET_SPEED_VALLEY = 0.28;          // V-shaped / U-shaped downhill -> uphill transitions
 const TARGET_SPEED_UPHILL_POWERED = 0.34;  // Active golden_rail uphill (+0.06 boost => ~0.40 < 0.51 threshold)
 const TARGET_SPEED_UPHILL = 0.42;          // Unpowered uphill (preserves climb momentum while < 0.51)
-const TARGET_SPEED_DOWNHILL = 0.36;        // Downhill crest & descent (extra margin against crest jump)
+const TARGET_SPEED_DOWNHILL = 0.36;        // Downhill crest & descent
 const TARGET_SPEED_STATION = 0.35;         // Unpowered golden_rail brake rail
-const TARGET_SPEED_PLAYER_WALL = 0.14;     // Player-occupied cart gentle crawl into terminal solid wall
+const TARGET_SPEED_PLAYER_WALL = 0.14;     // Player-occupied cart gentle crawl into terminal wall or obstacle
 const TARGET_SPEED_UNLOADED = 0.55;        // Approaching unloaded chunk boundary (ATP auto slow-down)
 
-const MIN_BRAKE_SPEED = 0.12;
+// Anti-Collision & Auto-Coupling tuning
+const COLLISION_STOP_STEP = 2;             // Hold cleanly ~2 blocks clear of stationary obstacle cart
+const COLLISION_STOP_EUCLID = 2.65;        // Euclidean trigger guard for stationary obstacle
+const ONCOMING_STOP_STEP = 3;              // Extra 1-block margin for head-on oncoming carts (closing speed)
+const ONCOMING_STOP_EUCLID = 3.60;         // Euclidean trigger guard for oncoming carts
+const ACC_TARGET_GAP = 4.2;                // Target following distance behind non-player slow carts
+const ACC_SLOW_EUCLID = 2.8;               // Crawl-cushion radius behind non-player slow carts
+const ACC_PAUSE_EUCLID = 1.85;             // Temporary full pause radius (still 0.87 blocks clear of 0.98 hitboxes)
+const COUPLE_GAP_BLOCKS = 1.85;            // Visual coupled car spacing (0.87 clear of 0.98 hitboxes, safe on 90° curves)
+const COUPLE_ENGAGE_STEP = 3;              // Rail-step distance to engage virtual coupling
+const COUPLE_ENGAGE_EUCLID = 3.6;          // Max 2D distance to engage virtual coupling
+const COUPLE_MAX_DETACH_ERR = 10.0;        // Auto-detach if lead car teleports/jumps away
+const MAX_TRAIL_ARC_LENGTH = 32.0;         // 3D arc-length history kept per lead cart
+
+const MIN_BRAKE_SPEED = 0.04;
 const DISMOUNT_HOLD_TICKS = 35;            // ~1.75s handbrake & anti-push grace window on player dismount
 const DISMOUNT_CLEAR_DISTANCE = 1.65;      // Release non-wall dismount handbrake once player steps clear
 
@@ -160,7 +175,6 @@ const DIR_NAME_TO_ID = {
     north_east: 9
 };
 
-// Connected rail endpoints: [ [dx0, dy0, dz0], [dx1, dy1, dz1] ]
 const RAIL_EXITS = [
     [[0, 0, -1], [0, 0, 1]],   // 0: north_south
     [[-1, 0, 0], [1, 0, 0]],   // 1: east_west
@@ -181,12 +195,14 @@ const ASCENDING_VEC = {
     5: [0, 1]
 };
 
-// Per-cart telemetry, countdown, TP cruise, wall-stop, and dismount state
+// Per-cart telemetry, trail, countdown, TP cruise, wall-stop, collision-hold, coupling & dismount state
 const cartStates = new Map();
+// Tracks only carts currently ridden or in temporary dismount handbrake / push-lock (zero-overhead idle fast path)
+const activeHeldCarts = new Set();
 
 // Per-player wind-roar audio state: playerId -> { tier, lastPlayTick }
 const windSoundStates = new Map();
-const WIND_RETRIGGER_TICKS = 140; // ~7s refresh in case client finishes single loop
+const WIND_RETRIGGER_TICKS = 140;
 
 function getWindTier(kmh) {
     if (kmh < 95) return 0;
@@ -242,17 +258,31 @@ function updateRidersWindSound(playerRiders, kmh, tick, activeWindPlayers) {
     }
 }
 
-function playCountdownBeep(playerRiders, isLaunch) {
+function playRiderSound(playerRiders, soundId, volume, pitch) {
     for (const rider of playerRiders) {
         try {
-            if (isLaunch) {
-                rider.playSound("note.chime", { volume: 0.40, pitch: 1.50 });
-            } else {
-                rider.playSound("note.hat", { volume: 0.30, pitch: 1.25 });
-            }
+            rider.playSound(soundId, { volume, pitch });
         } catch {
             // Ignore
         }
+    }
+}
+
+function notifyRiders(playerRiders, msg) {
+    for (const rider of playerRiders) {
+        try {
+            rider.sendMessage(msg);
+        } catch {
+            // Ignore
+        }
+    }
+}
+
+function playCountdownBeep(playerRiders, isLaunch) {
+    if (isLaunch) {
+        playRiderSound(playerRiders, "note.chime", 0.40, 1.50);
+    } else {
+        playRiderSound(playerRiders, "note.hat", 0.30, 1.25);
     }
 }
 
@@ -305,14 +335,12 @@ system.beforeEvents.startup.subscribe(({ customCommandRegistry }) => {
     );
 });
 
-// Restore saved preset once world loads
 world.afterEvents.worldLoad.subscribe(() => {
     loadSavedPreset();
     const p = getActivePreset();
     console.info(`[FasterMine] Loaded preset: ${p.label} (${p.id}, ${p.maxKmh} km/h)`);
 });
 
-// Clean up HUD tag & wind audio if player disconnects while riding
 world.afterEvents.playerSpawn.subscribe(({ player }) => {
     try {
         if (player.hasTag(HUD_ACTIVE_TAG)) {
@@ -325,7 +353,7 @@ world.afterEvents.playerSpawn.subscribe(({ player }) => {
     }
 });
 
-// Optional fallback via /scriptevent for automation / command blocks
+// Optional control via /scriptevent (automation & solo coupling test toggle)
 system.afterEvents.scriptEventReceive.subscribe((ev) => {
     const { id, message } = ev;
     const msg = (message || "").trim().toLowerCase();
@@ -341,6 +369,18 @@ system.afterEvents.scriptEventReceive.subscribe((ev) => {
         } else if (msg === "off" || msg === "false" || msg === "0") {
             hudEnabled = false;
             world.sendMessage("§e[FasterMine] 仪表盘 HUD 已关闭");
+        }
+    } else if (id === "fm:couple_any") {
+        if (msg === "on" || msg === "true" || msg === "1") {
+            coupleAnyMode = true;
+            console.info("[FasterMine] couple_any=ON (单人测试模式：允许吸附移动中的非玩家矿车)");
+            world.sendMessage("§a[FasterMine] 单人测试模式已开启：允许自动吸附前方移动中的空车/生物矿车");
+        } else if (msg === "off" || msg === "false" || msg === "0") {
+            coupleAnyMode = false;
+            console.info("[FasterMine] couple_any=OFF (仅吸附前方玩家矿车)");
+            world.sendMessage("§e[FasterMine] 单人测试模式已关闭：恢复仅吸附前方玩家矿车");
+        } else {
+            world.sendMessage("§c[FasterMine] 用法: /scriptevent fm:couple_any on|off");
         }
     }
 });
@@ -443,12 +483,100 @@ function applyKinematicLimit(rawHazardSpeed, step, decel) {
     return Math.sqrt(rawHazardSpeed * rawHazardSpeed + 2 * decel * dist);
 }
 
-function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, decel) {
+// === Coupling Chain Helpers (Cycle-Safe Multi-Car Formation) ===
+function isCoupledDescendant(candidateId, ancestorId) {
+    let cur = candidateId;
+    for (let i = 0; i < 16 && cur; i++) {
+        if (cur === ancestorId) return true;
+        const st = cartStates.get(cur);
+        cur = st ? st.coupledToId : null;
+    }
+    return false;
+}
+
+function getCouplingDepth(cartId) {
+    let depth = 0;
+    let cur = cartId;
+    const visited = new Set();
+    while (cur && depth < 16) {
+        if (visited.has(cur)) break;
+        visited.add(cur);
+        const st = cartStates.get(cur);
+        if (!st || !st.coupledToId) break;
+        depth++;
+        cur = st.coupledToId;
+    }
+    return depth;
+}
+
+function recordTrailPoint(st, loc) {
+    if (!st.trail) {
+        st.trail = [{ x: loc.x, y: loc.y, z: loc.z, arc: 0 }];
+        st.totalArc = 0;
+        return;
+    }
+    const last = st.trail[st.trail.length - 1];
+    const ds = Math.hypot(loc.x - last.x, loc.y - last.y, loc.z - last.z);
+    if (ds < 0.01) return;
+    if (ds > 18.0) {
+        // Cart jumped via external /tp; reset trail cleanly
+        st.trail = [{ x: loc.x, y: loc.y, z: loc.z, arc: 0 }];
+        st.totalArc = 0;
+        return;
+    }
+    st.totalArc += ds;
+    st.trail.push({ x: loc.x, y: loc.y, z: loc.z, arc: st.totalArc });
+    while (st.trail.length > 2 && st.totalArc - st.trail[0].arc > MAX_TRAIL_ARC_LENGTH) {
+        st.trail.shift();
+    }
+}
+
+function sampleTrailBehind(leadSt, distBehind) {
+    const trail = leadSt ? leadSt.trail : null;
+    if (!trail || trail.length < 2) return null;
+
+    const targetArc = leadSt.totalArc - distBehind;
+    if (targetArc <= trail[0].arc) {
+        const p0 = trail[0];
+        const p1 = trail[1];
+        const len = Math.hypot(p1.x - p0.x, p1.z - p0.z) || 1;
+        return { x: p0.x, y: p0.y, z: p0.z, tx: (p1.x - p0.x) / len, tz: (p1.z - p0.z) / len };
+    }
+
+    for (let i = trail.length - 1; i >= 1; i--) {
+        const p1 = trail[i];
+        const p0 = trail[i - 1];
+        if (p0.arc <= targetArc && targetArc <= p1.arc) {
+            const span = p1.arc - p0.arc;
+            const t = span > 0.0001 ? (targetArc - p0.arc) / span : 0;
+            const len = Math.hypot(p1.x - p0.x, p1.z - p0.z) || 1;
+            return {
+                x: p0.x + (p1.x - p0.x) * t,
+                y: p0.y + (p1.y - p0.y) * t,
+                z: p0.z + (p1.z - p0.z) * t,
+                tx: (p1.x - p0.x) / len,
+                tz: (p1.z - p0.z) / len
+            };
+        }
+    }
+
+    const last = trail[trail.length - 1];
+    const prev = trail[trail.length - 2];
+    const len = Math.hypot(last.x - prev.x, last.z - prev.z) || 1;
+    return { x: last.x, y: last.y, z: last.z, tx: (last.x - prev.x) / len, tz: (last.z - prev.z) / len };
+}
+
+/**
+ * 1D connected rail path analyzer + integrated rail-cart collision & coupling radar.
+ */
+function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, decel, selfId, railCartMap) {
     let targetSpeed = Infinity;
     let sawDownhill = false;
     let radarLabel = "直道巡航";
     let nearestHazardStep = Infinity;
     let wallStep = -1;
+    let collisionRisk = null; // { type: "oncoming" | "stationary", step, other }
+    let leadCartAhead = null; // { step, other, leadSpeed, coupleEligible }
 
     const updateLimit = (limit, label4, step) => {
         if (limit < targetSpeed) {
@@ -536,6 +664,71 @@ function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, dec
             nextExit = d0 >= d1 ? ne0 : ne1;
         }
 
+        // === O(1) Rail-Cart Radar Check at (nextRail.x, nextRail.y, nextRail.z) ===
+        if (railCartMap && !collisionRisk) {
+            const cartsHere = railCartMap.get(`${nextRail.x},${nextRail.y},${nextRail.z}`);
+            if (cartsHere) {
+                let tx = moveDx + nextExit[0];
+                let tz = moveDz + nextExit[2];
+                const tLen = Math.hypot(tx, tz) || 1;
+                tx /= tLen;
+                tz /= tLen;
+
+                for (const other of cartsHere) {
+                    if (other.id === selfId) continue;
+                    // Ignore our own coupled trailing cars on tight loops
+                    if (isCoupledDescendant(other.id, selfId)) continue;
+
+                    clearStraightOpen = false;
+                    const vParallel = other.vx * tx + other.vz * tz;
+
+                    if (vParallel < -0.035) {
+                        // Head-on oncoming cart: halve braking distance to account for closing speed!
+                        collisionRisk = { type: "oncoming", step, other };
+                        const effectiveStep = Math.max(1, Math.floor((step - 1) * 0.5));
+                        updateLimit(applyKinematicLimit(TARGET_SPEED_PLAYER_WALL, effectiveStep, decel), "对向来车", effectiveStep);
+                        break;
+                    } else if (Math.abs(vParallel) <= 0.035 && other.speed <= 0.05) {
+                        // Stationary cart blocking the rail ahead
+                        collisionRisk = { type: "stationary", step, other };
+                        const effectiveStep = Math.max(1, step - 1);
+                        updateLimit(applyKinematicLimit(TARGET_SPEED_PLAYER_WALL, effectiveStep, decel), "前方占线", effectiveStep);
+                        break;
+                    } else if (!leadCartAhead) {
+                        // Same-direction cart ahead (ACC car-following or auto-coupling!)
+                        const leadSpeed = Math.max(0.05, vParallel);
+                        const coupleEligible = Boolean(
+                            other.isRegular &&
+                            (other.hasPlayer || coupleAnyMode) &&
+                            !isCoupledDescendant(selfId, other.id)
+                        );
+                        leadCartAhead = { step, other, leadSpeed, coupleEligible };
+
+                        if (coupleEligible) {
+                            const accCap = step > COUPLE_ENGAGE_STEP
+                                ? Math.sqrt(leadSpeed * leadSpeed + 2 * 0.10 * (step - COUPLE_ENGAGE_STEP))
+                                : leadSpeed + 0.04;
+                            updateLimit(accCap, "前方编组", step);
+                        } else {
+                            // Non-player slow freight/mob cart: 3-zone ACC car-following with powered-rail compensation
+                            const poweredComp = startRail.isPoweredGolden ? 0.07 : 0.01;
+                            let accCap;
+                            if (step > 5) {
+                                accCap = Math.sqrt(leadSpeed * leadSpeed + 2 * 0.08 * (step - 5));
+                            } else if (step <= 2) {
+                                accCap = 0;
+                            } else {
+                                // Smooth proportional distance cushion between 3..5 blocks
+                                const gapPenalty = Math.max(0, (ACC_TARGET_GAP - step) * 0.04);
+                                accCap = Math.max(0.03, leadSpeed - poweredComp - gapPenalty);
+                            }
+                            updateLimit(accCap, "跟随慢车", step);
+                        }
+                    }
+                }
+            }
+        }
+
         if (clearStraightOpen) {
             if (
                 nextRail.isFlatStraight &&
@@ -597,8 +790,61 @@ function analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, lookaheadSteps, dec
         clearStraightCount,
         radarLabel,
         nearestHazardStep,
-        wallStep
+        wallStep,
+        collisionRisk,
+        leadCartAhead
     };
+}
+
+/**
+ * Quick check whether a collision obstacle still sits within 1..5 blocks ahead of a held cart.
+ */
+function hasCollisionRiskStillAhead(dim, rail, forwardDx, forwardDz, selfId, railCartMap) {
+    if (!rail || !railCartMap || (forwardDx === 0 && forwardDz === 0)) return false;
+    let curX = rail.x;
+    let curY = rail.y;
+    let curZ = rail.z;
+    let moveDx = forwardDx;
+    let moveDy = 0;
+    let moveDz = forwardDz;
+
+    const [e0, e1] = RAIL_EXITS[rail.dir];
+    if (e0[0] === forwardDx && e0[2] === forwardDz) moveDy = e0[1];
+    else if (e1[0] === forwardDx && e1[2] === forwardDz) moveDy = e1[1];
+
+    for (let step = 1; step <= 5; step++) {
+        const nx = curX + moveDx;
+        const nz = curZ + moveDz;
+        const expectedY = curY + moveDy;
+        let nextRail = getRailInfo(dim, nx, expectedY, nz) || getRailInfo(dim, nx, expectedY - 1, nz);
+        if (!nextRail) break;
+
+        const cartsHere = railCartMap.get(`${nextRail.x},${nextRail.y},${nextRail.z}`);
+        if (cartsHere) {
+            for (const other of cartsHere) {
+                if (other.id === selfId || isCoupledDescendant(other.id, selfId)) continue;
+                const dot = other.vx * moveDx + other.vz * moveDz;
+                if (dot <= 0.035) return true;
+            }
+        }
+
+        const [ne0, ne1] = RAIL_EXITS[nextRail.dir];
+        let nextExit;
+        if (ne0[0] === -moveDx && ne0[2] === -moveDz) nextExit = ne1;
+        else if (ne1[0] === -moveDx && ne1[2] === -moveDz) nextExit = ne0;
+        else {
+            const d0 = ne0[0] * moveDx + ne0[2] * moveDz;
+            const d1 = ne1[0] * moveDx + ne1[2] * moveDz;
+            nextExit = d0 >= d1 ? ne0 : ne1;
+        }
+        curX = nextRail.x;
+        curY = nextRail.y;
+        curZ = nextRail.z;
+        moveDx = nextExit[0];
+        moveDy = nextExit[1];
+        moveDz = nextExit[2];
+    }
+    return false;
 }
 
 function applyGentleBrake(cart, vel, velSpeed, safeLimit, urgent) {
@@ -618,29 +864,21 @@ function applyGentleBrake(cart, vel, velSpeed, safeLimit, urgent) {
     });
 }
 
-/**
- * Global smooth speed controller for native rail movement:
- * Caps acceleration rate (including throttling sudden +0.06 vanilla powered-rail jolts on flat straights)
- * while preserving crisp station launch (< ACCEL_GOVERN_MIN_SPEED) and full torque on slopes.
- */
 function applySmoothNativeSpeed(cart, st, vel, velSpeed, startRail, forwardDx, forwardDz, targetCap, clearStraightCount) {
     const accelStep = clearStraightCount >= HSR_COUNTDOWN_MIN_STRAIGHT
         ? GLOBAL_ACCEL_MAINLINE
         : GLOBAL_ACCEL_URBAN;
 
-    // Reference previous speed so sudden powered-rail jolts get smoothed cleanly
     const baseSpeed = st.lastGovernedSpeed > 0
         ? Math.min(st.lastGovernedSpeed, velSpeed)
         : velSpeed;
 
-    // Desired speed ceiling this tick under global acceleration limit
     const accelCeiling = velSpeed >= ACCEL_GOVERN_MIN_SPEED
         ? Math.min(targetCap, baseSpeed + accelStep)
         : targetCap;
 
     if (startRail.isFlatStraight && !startRail.isUnpoweredGolden) {
         if (velSpeed > accelCeiling + 0.004 && velSpeed > ACCEL_GOVERN_MIN_SPEED) {
-            // Trim excess powered-rail surge down to smooth acceleration ramp
             const factor = Math.max(-0.50, Math.min(0, accelCeiling / velSpeed - 1));
             cart.applyImpulse({ x: vel.x * factor, y: 0, z: vel.z * factor });
             st.lastGovernedSpeed = accelCeiling;
@@ -725,7 +963,7 @@ function getOrUpdateCartState(cart, tick) {
             lastY: loc.y,
             lastZ: loc.z,
             tpSpeed: 0,
-            hsrPhase: "idle",    // "idle" | "countdown" | "accel" | "cruise"
+            hsrPhase: "idle",
             countdownTicks: 0,
             straightStableTicks: 0,
             countdownCooldown: 0,
@@ -740,6 +978,12 @@ function getOrUpdateCartState(cart, tick) {
             inHsrMode: false,
             pushLocked: false,
             stoppedAtWall: null,
+            collisionHold: null,    // { type, x, y, z, railX, railY, railZ, forwardDx, forwardDz }
+            accPause: null,         // { dx, dz, tick } — temporary pause behind slow cart, auto-resumes when gap opens
+            coupledToId: null,      // entityId of lead minecart when in auto-coupled formation
+            coupledSpeed: 0,
+            trail: [{ x: loc.x, y: loc.y, z: loc.z, arc: 0 }],
+            totalArc: 0,
             dismountHold: null
         };
         cartStates.set(cart.id, st);
@@ -765,9 +1009,6 @@ function padNum(num, width) {
     return String(n).padStart(width, "0");
 }
 
-/**
- * Fixed-width inline TPS/MSPT suffix when scoreboard metrics are enabled.
- */
 function buildTpsSuffix(rider) {
     try {
         const hasMspt = rider.hasTag("mspt_");
@@ -832,6 +1073,8 @@ function engagePlayerWallStop(cart, st, vel, rail, wallDx, wallDz, playerRiders,
     st.hsrPhase = "idle";
     st.countdownTicks = 0;
     st.smoothKmh = 0;
+    st.coupledToId = null;
+    st.coupledSpeed = 0;
     zeroCartVelocity(cart, vel);
     try {
         cart.tryTeleport(park, { keepVelocity: false, checkForBlocks: false });
@@ -852,6 +1095,66 @@ function engagePlayerWallStop(cart, st, vel, rail, wallDx, wallDz, playerRiders,
     showRiderHud(playerRiders, hudLabel, activeHudPlayers);
 }
 
+function engageCollisionHold(cart, st, vel, rail, forwardDx, forwardDz, riskType, otherSnap, playerRiders, preset, activeHudPlayers) {
+    const park = { x: cart.location.x, y: rail.y + 0.0625, z: cart.location.z };
+    resetHsrState(st, true);
+    st.smoothKmh = 0;
+    st.coupledToId = null;
+    st.coupledSpeed = 0;
+    st.lastGovernedSpeed = 0;
+    zeroCartVelocity(cart, vel);
+    try {
+        cart.tryTeleport(park, { keepVelocity: false, checkForBlocks: false });
+    } catch {
+        // Ignore
+    }
+    zeroCartVelocity(cart, { x: 0, y: 0, z: 0 });
+
+    // If the imminent oncoming cart has NO player (empty/mob/freight cart), halt it too so it cannot slam into the stopped player cart!
+    let externalHold = null;
+    if (riskType === "oncoming" && otherSnap && !otherSnap.hasPlayer && otherSnap.cart) {
+        try {
+            const oLoc = otherSnap.cart.location;
+            zeroCartVelocity(otherSnap.cart, { x: otherSnap.vx, y: 0, z: otherSnap.vz });
+            otherSnap.cart.tryTeleport({ x: oLoc.x, y: oLoc.y, z: oLoc.z }, { keepVelocity: false, checkForBlocks: false });
+            zeroCartVelocity(otherSnap.cart, { x: 0, y: 0, z: 0 });
+            externalHold = {
+                id: otherSnap.id,
+                x: oLoc.x,
+                y: oLoc.y,
+                z: oLoc.z
+            };
+        } catch {
+            externalHold = null;
+        }
+    }
+
+    st.collisionHold = {
+        type: riskType,
+        x: park.x,
+        y: park.y,
+        z: park.z,
+        railX: rail.x,
+        railY: rail.y,
+        railZ: rail.z,
+        forwardDx,
+        forwardDz,
+        externalHold
+    };
+
+    const reasonText = riskType === "oncoming" ? "对向来车" : "前方占线";
+    playRiderSound(playerRiders, "note.pling", 0.55, 0.75);
+    notifyRiders(
+        playerRiders,
+        `§c[FasterMine] [!] 检测到${reasonText}，为了您的安全ATP已紧急启动。请下车处理！`
+    );
+    showRiderHud(
+        playerRiders,
+        formatDebugHud(0, 0, preset, "ATP", "§c", "碰撞驻停", "§c", reasonText, 0, "§c"),
+        activeHudPlayers
+    );
+}
+
 function resetHsrState(st, withCooldown = false) {
     const wasCountdown = st.hsrPhase === "countdown";
     st.tpSpeed = 0;
@@ -863,23 +1166,161 @@ function resetHsrState(st, withCooldown = false) {
 }
 
 /**
- * Original high-tech debug dashboard layout with strictly constant width (no §l bold bleed, no ? tofu):
- *   » 350 km/h ( 97.2 m/s | 4.86格/t) | CR400/高速巡航 | 目标350 | 直道巡航(直44格) [| TPS:20 MSPT:50]
+ * Professional railway signaling cockpit HUD with strictly constant width (no §l bold bleed, no ? tofu):
+ *   » 350 km/h (097.2 m/s | 4.86格/t) | TP /高速巡航 | 目标350 | 直道巡航(直44格) [| TPS:20 MSPT:50]
+ *   » 028 km/h (007.8 m/s | 0.39格/t) | ACC/自动跟车 | 目标160 | 跟随慢车(直04格) [| TPS:20 MSPT:50]
+ *   » 120 km/h (033.3 m/s | 1.67格/t) | ATP/列控制动 | 目标350 | 前方弯道(直11格) [| TPS:20 MSPT:50]
  */
-function formatDebugHud(kmhNum, realBpt, preset, phase4, phaseColor, radar4, straightCount, speedColor) {
+function formatDebugHud(kmhNum, realBpt, preset, sysMode3, sysColor, phase4, phaseColor, radar4, straightCount, speedColor) {
     const sCol = speedColor || "§e";
+    const mCol = sysColor || "§a";
     const pCol = phaseColor || "§a";
     const spd = padNum(kmhNum, 3);
     const ms = Math.max(0, kmhNum / 3.6).toFixed(1).padStart(5, "0");
     const bpt = Math.max(0, realBpt).toFixed(2).padStart(4, "0");
     const cap = padNum(preset.maxKmh, 3);
     const dist = padNum(Math.min(99, Math.max(0, straightCount)), 2);
-    return `§b» §r${sCol}${spd} km/h §7(${ms} m/s | ${bpt}格/t) §f| §a${preset.hudCode}§7/${pCol}${phase4} §f| 目标§e${cap} §7| ${radar4}(直${dist}格)`;
+    return `§b» §r${sCol}${spd} km/h §7(${ms} m/s | ${bpt}格/t) §f| ${mCol}${sysMode3}§7/${pCol}${phase4} §f| 目标§e${cap} §7| ${radar4}(直${dist}格)`;
 }
 
-function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
-    const playerRiders = getPlayerRiders(cart);
-    const hasPlayer = playerRiders.length > 0;
+/**
+ * Pass 2 handler for a player-occupied minecart currently auto-coupled to a lead cart.
+ * Returns true if coupling remained active and handled this tick, false if detached (caller falls back to independent logic).
+ */
+function processCoupledFollower(dim, cart, st, vel, playerRiders, preset, tick, cartSnapById, activeHudPlayers, activeWindPlayers) {
+    const leadId = st.coupledToId;
+    if (!leadId) return false;
+
+    const leadSnap = cartSnapById.get(leadId);
+    const leadSt = cartStates.get(leadId);
+
+    const detach = (msg) => {
+        st.coupledToId = null;
+        st.coupledSpeed = 0;
+        resetHsrState(st, true);
+        if (msg) notifyRiders(playerRiders, msg);
+    };
+
+    if (!leadSnap || !leadSt) {
+        detach("§e[FasterMine] 前方列车离开范围，编组已自动解挂。");
+        return false;
+    }
+
+    if (!coupleAnyMode && !leadSnap.hasPlayer) {
+        detach("§e[FasterMine] 前方玩家已下车，编组自动解挂并转入防碰撞模式！");
+        return false;
+    }
+
+    if (isCoupledDescendant(leadId, cart.id)) {
+        detach();
+        return false;
+    }
+
+    // Mirror lead cart's terminal wall stop or collision hold cleanly at COUPLE_GAP behind it
+    if (leadSt.stoppedAtWall || leadSt.collisionHold) {
+        st.coupledSpeed = 0;
+        st.smoothKmh = 0;
+        zeroCartVelocity(cart, vel);
+        const holdTarget = sampleTrailBehind(leadSt, COUPLE_GAP_BLOCKS);
+        if (holdTarget) {
+            try {
+                cart.tryTeleport({ x: holdTarget.x, y: holdTarget.y, z: holdTarget.z }, { keepVelocity: false, checkForBlocks: false });
+            } catch {}
+        }
+        const phase4 = leadSt.collisionHold ? "编组急停" : "编组驻停";
+        const radar4 = leadSt.collisionHold ? "前车避险" : "前车到站";
+        const pCol = leadSt.collisionHold ? "§c" : "§b";
+        showRiderHud(playerRiders, formatDebugHud(0, 0, preset, "ACC", "§b", phase4, pCol, radar4, 0, "§b"), activeHudPlayers);
+        return true;
+    }
+
+    const loc = cart.location;
+    const sampled = sampleTrailBehind(leadSt, COUPLE_GAP_BLOCKS);
+    if (!sampled) {
+        // Lead cart just started moving; gently wait one tick
+        const leadDist = Math.hypot(leadSnap.x - loc.x, leadSnap.z - loc.z);
+        if (leadDist > COUPLE_MAX_DETACH_ERR) {
+            detach("§e[FasterMine] 编组车距过大，已自动解挂。");
+            return false;
+        }
+        return true;
+    }
+
+    const errX = sampled.x - loc.x;
+    const errY = sampled.y - loc.y;
+    const errZ = sampled.z - loc.z;
+    const errDist = Math.hypot(errX, errZ);
+
+    if (errDist > COUPLE_MAX_DETACH_ERR) {
+        detach("§e[FasterMine] 前方列车脱离轨道，编组已自动解挂。");
+        return false;
+    }
+
+    // Lead cart's effective ground speed
+    const leadSpeed = leadSt.tpSpeed > 0.1
+        ? leadSt.tpSpeed
+        : leadSt.coupledToId
+            ? leadSt.coupledSpeed
+            : Math.hypot(leadSnap.vx, leadSnap.vz);
+
+    let destX = sampled.x;
+    let destY = sampled.y;
+    let destZ = sampled.z;
+
+    // Smooth convergence when initially closing in from ~3 blocks down to 1.65 blocks at low speed
+    if (errDist > 0.35 && leadSpeed < 1.2) {
+        const moveStep = Math.min(errDist, Math.max(leadSpeed + 0.12, 0.25));
+        const ratio = moveStep / errDist;
+        destX = loc.x + errX * ratio;
+        destY = loc.y + errY * ratio;
+        destZ = loc.z + errZ * ratio;
+    }
+
+    const ok = cart.tryTeleport(
+        { x: destX, y: destY, z: destZ },
+        { keepVelocity: true, checkForBlocks: false }
+    );
+
+    if (!ok) {
+        detach("§e[FasterMine] 编组同步受阻，已自动解挂。");
+        return false;
+    }
+
+    // Keep smooth native velocity matching lead tangent for buttery client interpolation
+    const handoffSpeed = Math.min(leadSpeed, 0.35);
+    cart.applyImpulse({
+        x: sampled.tx * handoffSpeed - vel.x,
+        y: 0,
+        z: sampled.tz * handoffSpeed - vel.z
+    });
+
+    st.dirX = sampled.tx;
+    st.dirZ = sampled.tz;
+    st.coupledSpeed = leadSpeed;
+    st.tpSpeed = 0;
+    st.smoothKmh = leadSt.smoothKmh;
+    recordTrailPoint(st, { x: destX, y: destY, z: destZ });
+
+    const gapBlocks = Math.round(Math.hypot(leadSnap.x - destX, leadSnap.z - destZ));
+    showRiderHud(
+        playerRiders,
+        formatDebugHud(st.smoothKmh, leadSpeed, preset, "ACC", "§b", "编组吸附", "§b", "跟随前车", gapBlocks, "§b"),
+        activeHudPlayers
+    );
+    updateRidersWindSound(playerRiders, st.smoothKmh, tick, activeWindPlayers);
+    return true;
+}
+
+function processMinecart(dim, cart, snap, tick, railCartMap, cartSnapById, activeHudPlayers, activeWindPlayers) {
+    const playerRiders = snap.playerRiders;
+    const hasPlayer = snap.hasPlayer;
+
+    // Record trail for non-player regular minecarts ONLY when solo testing `coupleAnyMode` is enabled
+    if (!hasPlayer && coupleAnyMode && snap.isRegular && snap.speed > 0.04) {
+        const { st } = getOrUpdateCartState(cart, tick);
+        recordTrailPoint(st, cart.location);
+        return;
+    }
 
     // Fast path for non-player minecarts that were never ridden by a player:
     // 100% untouched vanilla max_speed (0.4) & vanilla bounce so redstone machines never break.
@@ -891,7 +1332,7 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
     const { st, realBpt } = getOrUpdateCartState(cart, tick);
     const vel = cart.getVelocity();
     const velSpeed = Math.hypot(vel.x, vel.z);
-    const startRail = findCurrentRail(dim, cart.location);
+    const startRail = snap.rail && snap.rail.dir !== undefined ? snap.rail : findCurrentRail(dim, cart.location);
 
     // === Transition: Player JUST Dismounted ===
     if (!hasPlayer) {
@@ -903,6 +1344,10 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
         if (st.hadPlayer) {
             st.hadPlayer = false;
             resetHsrState(st);
+            st.coupledToId = null;
+            st.coupledSpeed = 0;
+            st.collisionHold = null;
+            st.accPause = null;
             st.smoothKmh = 0;
             st.prevForwardDx = 0;
             st.prevForwardDz = 0;
@@ -979,10 +1424,12 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
             safeTriggerEvent(cart, "fm:dismount_unlock");
             st.pushLocked = false;
         }
+        activeHeldCarts.delete(cart.id);
         return;
     }
 
     // === Player IS Seated in Minecart ===
+    activeHeldCarts.add(cart.id);
     st.hadPlayer = true;
     if (st.dismountHold) st.dismountHold = null;
     if (st.pushLocked) {
@@ -995,6 +1442,65 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
     }
 
     const preset = getActivePreset();
+
+    // Record 3D arc-length trail for potential trailing coupled carts
+    if (!st.coupledToId) {
+        recordTrailPoint(st, cart.location);
+    }
+
+    // === Pass 2: Handle Auto-Coupled Follower Cart ===
+    if (st.coupledToId) {
+        const stillCoupled = processCoupledFollower(
+            dim, cart, st, vel, playerRiders, preset, tick, cartSnapById, activeHudPlayers, activeWindPlayers
+        );
+        if (stillCoupled) return;
+    }
+
+    // === Active ATP Anti-Collision Hold (100% Collision Risk Ahead) ===
+    if (st.collisionHold) {
+        const hold = st.collisionHold;
+        const stillBlocked = startRail && hasCollisionRiskStillAhead(
+            dim, startRail, hold.forwardDx, hold.forwardDz, cart.id, railCartMap
+        );
+
+        if (!stillBlocked) {
+            st.collisionHold = null;
+            notifyRiders(playerRiders, "§a[FasterMine] 前方碰撞风险已解除，列车恢复通行！");
+        } else {
+            resetHsrState(st);
+            st.smoothKmh = 0;
+            zeroCartVelocity(cart, vel);
+            try {
+                cart.tryTeleport({ x: hold.x, y: hold.y, z: hold.z }, { keepVelocity: false, checkForBlocks: false });
+            } catch {
+                // Ignore
+            }
+            // Keep any halted oncoming non-player cart anchored too so active powered rails cannot push it into us
+            if (hold.externalHold) {
+                const extSnap = cartSnapById.get(hold.externalHold.id);
+                if (extSnap && !extSnap.hasPlayer && extSnap.cart) {
+                    try {
+                        zeroCartVelocity(extSnap.cart, { x: extSnap.vx, y: 0, z: extSnap.vz });
+                        extSnap.cart.tryTeleport(
+                            { x: hold.externalHold.x, y: hold.externalHold.y, z: hold.externalHold.z },
+                            { keepVelocity: false, checkForBlocks: false }
+                        );
+                    } catch {
+                        // Ignore
+                    }
+                }
+            }
+            const blink = Math.floor(tick / 6) % 2 === 0;
+            const pCol = blink ? "§c" : "§e";
+            const radar4 = hold.type === "oncoming" ? "对向来车" : "前方占线";
+            showRiderHud(
+                playerRiders,
+                formatDebugHud(0, 0, preset, "ATP", "§c", "碰撞驻停", pCol, radar4, 0, "§c"),
+                activeHudPlayers
+            );
+            return;
+        }
+    }
 
     // === Active Powered-Rail Wall Hold & Post-Stop Grace ===
     if (st.stoppedAtWall) {
@@ -1020,7 +1526,7 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
             }
             showRiderHud(
                 playerRiders,
-                formatDebugHud(0, 0, preset, "终点驻停", "§e", "下车解除", 0, "§7"),
+                formatDebugHud(0, 0, preset, "ATP", "§e", "终点驻停", "§e", "下车解除", 0, "§7"),
                 activeHudPlayers
             );
             return;
@@ -1031,7 +1537,7 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
             zeroCartVelocity(cart, vel);
             showRiderHud(
                 playerRiders,
-                formatDebugHud(0, 0, preset, "终点停靠", "§a", "平稳停靠", 0, "§7"),
+                formatDebugHud(0, 0, preset, "ATP", "§a", "终点停靠", "§a", "平稳停靠", 0, "§7"),
                 activeHudPlayers
             );
             return;
@@ -1047,7 +1553,7 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
         if (velSpeed > 0.05) {
             showRiderHud(
                 playerRiders,
-                formatDebugHud(st.smoothKmh, realBpt, preset, "离轨滑行", "§7", "轨道脱离", 0, "§f"),
+                formatDebugHud(st.smoothKmh, realBpt, preset, "ATO", "§7", "离轨滑行", "§7", "轨道脱离", 0, "§f"),
                 activeHudPlayers
             );
         }
@@ -1076,6 +1582,8 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
                     0,
                     0,
                     preset,
+                    "ATP",
+                    startRail.isPoweredGolden ? "§e" : "§a",
                     startRail.isPoweredGolden ? "终点驻停" : "终点停靠",
                     startRail.isPoweredGolden ? "§e" : "§a",
                     startRail.isPoweredGolden ? "下车解除" : "拦截回弹",
@@ -1093,6 +1601,45 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
         st.dirZ = vel.z / velSpeed;
     }
 
+    // === Temporary ACC Pause Auto-Resume (behind slow non-player cart) ===
+    if (st.accPause && startRail) {
+        const p = st.accPause;
+        const stillTooClose = hasCollisionRiskStillAhead(dim, startRail, p.dx, p.dz, cart.id, railCartMap);
+        let closeCart = false;
+        for (let step = 1; step <= 2; step++) {
+            const bucket = railCartMap.get(`${startRail.x + p.dx * step},${startRail.y},${startRail.z + p.dz * step}`)
+                || railCartMap.get(`${startRail.x + p.dx * step},${startRail.y - 1},${startRail.z + p.dz * step}`)
+                || railCartMap.get(`${startRail.x + p.dx * step},${startRail.y + 1},${startRail.z + p.dz * step}`);
+            if (bucket) {
+                for (const other of bucket) {
+                    if (other.id !== cart.id && !isCoupledDescendant(other.id, cart.id)) {
+                        const d = Math.hypot(other.x - cart.location.x, other.z - cart.location.z);
+                        if (d < 2.45) {
+                            closeCart = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (closeCart) break;
+        }
+
+        if (closeCart) {
+            zeroCartVelocity(cart, vel);
+            showRiderHud(
+                playerRiders,
+                formatDebugHud(0, 0, preset, "ACC", "§b", "自动跟车", "§b", "跟随慢车", 2, "§b"),
+                activeHudPlayers
+            );
+            return;
+        }
+
+        st.accPause = null;
+        if (velSpeed < 0.10 && !stillTooClose) {
+            cart.applyImpulse({ x: p.dx * 0.14, y: 0, z: p.dz * 0.14 });
+        }
+    }
+
     const effectiveSpeed = Math.max(velSpeed, st.tpSpeed, realBpt);
     if (effectiveSpeed <= 0.05) {
         resetHsrState(st);
@@ -1103,7 +1650,7 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
         st.wasOnFlatStraight = startRail.isFlatStraight;
         showRiderHud(
             playerRiders,
-            formatDebugHud(0, 0, preset, "车辆待机", "§7", "轨道就绪", 0, "§7"),
+            formatDebugHud(0, 0, preset, "ATO", "§7", "车辆待机", "§7", "轨道就绪", 0, "§7"),
             activeHudPlayers
         );
         return;
@@ -1112,8 +1659,6 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
     const dirVecX = velSpeed > 0.05 ? vel.x : st.dirX;
     const dirVecZ = velSpeed > 0.05 ? vel.z : st.dirZ;
 
-    // CRITICAL: Only use BRAKE_DECEL_TP when ACTUALLY in active TP cruise!
-    // When running in native physics (idle/countdown/normal), ALWAYS use early gentle BRAKE_DECEL_NATIVE (0.14)!
     const inActiveTp = st.hsrPhase === "accel" || st.hsrPhase === "cruise";
     const activeDecel = inActiveTp ? BRAKE_DECEL_TP : BRAKE_DECEL_NATIVE;
     const dynamicLookahead = Math.min(
@@ -1121,16 +1666,97 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
         Math.max(MIN_LOOKAHEAD_STEPS, Math.ceil(Math.max(effectiveSpeed, 1.0) * 8) + SAFE_BUFFER_BLOCKS + 4)
     );
 
-    const track = analyzeTrackAhead(dim, startRail, dirVecX, dirVecZ, dynamicLookahead, activeDecel);
+    const track = analyzeTrackAhead(
+        dim, startRail, dirVecX, dirVecZ, dynamicLookahead, activeDecel, cart.id, railCartMap
+    );
     const safeLimit = Math.min(track.targetSpeed, preset.maxBpt);
-    const { forwardDx, forwardDz, clearStraightCount, radarLabel, nearestHazardStep, wallStep } = track;
+    const {
+        forwardDx,
+        forwardDz,
+        clearStraightCount,
+        radarLabel,
+        nearestHazardStep,
+        wallStep,
+        collisionRisk,
+        leadCartAhead
+    } = track;
 
     st.prevForwardDx = forwardDx;
     st.prevForwardDz = forwardDz;
     st.wasOnFlatStraight = startRail.isFlatStraight;
 
-    // Inside SAFE_BUFFER_BLOCKS (<= 4 blocks from hazard), brake immediately with zero single-tick lag!
     const urgentBrake = nearestHazardStep <= SAFE_BUFFER_BLOCKS;
+
+    // === ATP Anti-Collision Trigger (Oncoming or Stationary Cart Ahead) ===
+    if (collisionRisk) {
+        const distToObs = Math.hypot(
+            collisionRisk.other.x - cart.location.x,
+            collisionRisk.other.z - cart.location.z
+        );
+        const triggerStep = collisionRisk.type === "oncoming" ? ONCOMING_STOP_STEP : COLLISION_STOP_STEP;
+        const triggerEuclid = collisionRisk.type === "oncoming" ? ONCOMING_STOP_EUCLID : COLLISION_STOP_EUCLID;
+        if (collisionRisk.step <= triggerStep || distToObs <= triggerEuclid) {
+            engageCollisionHold(
+                cart, st, vel, startRail, forwardDx, forwardDz,
+                collisionRisk.type, collisionRisk.other, playerRiders, preset, activeHudPlayers
+            );
+            return;
+        }
+    }
+
+    // === ACC Auto-Coupling Latch Trigger / Non-Player Safe-Gap Hard Cushion ===
+    if (leadCartAhead) {
+        const distToLead = Math.hypot(
+            leadCartAhead.other.x - cart.location.x,
+            leadCartAhead.other.z - cart.location.z
+        );
+
+        if (leadCartAhead.coupleEligible) {
+            if (
+                leadCartAhead.step <= COUPLE_ENGAGE_STEP &&
+                distToLead <= COUPLE_ENGAGE_EUCLID &&
+                leadCartAhead.other.speed >= 0.06
+            ) {
+                st.coupledToId = leadCartAhead.other.id;
+                st.coupledSpeed = leadCartAhead.leadSpeed;
+                resetHsrState(st);
+                playRiderSound(playerRiders, "note.chime", 0.45, 1.80);
+                notifyRiders(playerRiders, "§b[FasterMine] §a已与前方列车自动重联吸附，保持恒定编组行驶！");
+                const handled = processCoupledFollower(
+                    dim, cart, st, vel, playerRiders, preset, tick, cartSnapById, activeHudPlayers, activeWindPlayers
+                );
+                if (handled) return;
+            }
+        } else if (distToLead <= ACC_PAUSE_EUCLID) {
+            // Emergency minimum-gap pause (still 0.87 blocks clear of 0.98 hitboxes); auto-resumes once gap > 2.45
+            resetHsrState(st, true);
+            st.lastGovernedSpeed = 0;
+            st.accPause = { dx: forwardDx, dz: forwardDz, tick };
+            zeroCartVelocity(cart, vel);
+            showRiderHud(
+                playerRiders,
+                formatDebugHud(0, 0, preset, "ACC", "§b", "自动跟车", "§b", "跟随慢车", Math.round(distToLead), "§b"),
+                activeHudPlayers
+            );
+            return;
+        } else if (leadCartAhead.step <= 2 || distToLead <= ACC_SLOW_EUCLID) {
+            // Gentle slow crawl keeping forward momentum alive while letting slow lead cart pull back to ~4 blocks
+            resetHsrState(st, true);
+            const crawlCap = startRail.isPoweredGolden
+                ? Math.max(0.05, Math.min(0.08, leadCartAhead.leadSpeed - 0.10))
+                : Math.max(0.06, Math.min(0.12, leadCartAhead.leadSpeed * 0.55));
+            if (velSpeed > crawlCap) {
+                applyGentleBrake(cart, vel, velSpeed, crawlCap, true);
+            }
+            st.lastGovernedSpeed = crawlCap;
+            showRiderHud(
+                playerRiders,
+                formatDebugHud(st.smoothKmh, realBpt, preset, "ACC", "§b", "自动跟车", "§b", "跟随慢车", Math.round(distToLead), "§b"),
+                activeHudPlayers
+            );
+            return;
+        }
+    }
 
     // === Layer 1 Proactive Terminal Soft-Stop (STRICTLY flat-straight dead-end wall ONLY) ===
     if (startRail.isFlatStraight && wallStep === 1) {
@@ -1146,6 +1772,8 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
                 0,
                 0,
                 preset,
+                "ATP",
+                startRail.isPoweredGolden ? "§e" : "§a",
                 startRail.isPoweredGolden ? "终点驻停" : "终点停靠",
                 startRail.isPoweredGolden ? "§e" : "§a",
                 startRail.isPoweredGolden ? "下车解除" : "平稳停靠",
@@ -1163,52 +1791,72 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
         applyGentleBrake(cart, vel, velSpeed, TARGET_SPEED_PLAYER_WALL, true);
         showRiderHud(
             playerRiders,
-            formatDebugHud(st.smoothKmh, realBpt, preset, "终点强刹", "§c", "前方终点", clearStraightCount, "§c"),
+            formatDebugHud(st.smoothKmh, realBpt, preset, "ATP", "§c", "终点强刹", "§c", "前方终点", clearStraightCount, "§c"),
             activeHudPlayers
         );
         return;
     }
+
+    // Unified ACC state indicator: when following a lead cart (without a higher-priority collision/wall emergency),
+    // keep speedometer & mode steadily Cyan (`§b`) with `ACC/自动跟车` or `ACC/编组追平` so it NEVER flickers red/yellow!
+    const isAccControlling = Boolean(
+        leadCartAhead &&
+        !collisionRisk &&
+        (radarLabel === "跟随慢车" || radarLabel === "前方编组" || leadCartAhead.step <= 8)
+    );
+
+    const resolveNativeHudState = (isBraking, actResult, capSpeed) => {
+        if (collisionRisk && isBraking) {
+            return { sys: "ATP", mCol: "§c", phase4: "紧急制动", pCol: "§c", sCol: "§c", count: clearStraightCount };
+        }
+        if (isAccControlling) {
+            const accPhase = leadCartAhead.coupleEligible ? "编组追平" : "自动跟车";
+            return { sys: "ACC", mCol: "§b", phase4: accPhase, pCol: "§b", sCol: "§b", count: leadCartAhead.step };
+        }
+        if (isBraking) {
+            return { sys: "ATP", mCol: "§c", phase4: "列控制动", pCol: "§c", sCol: "§c", count: clearStraightCount };
+        }
+        if (!startRail.isFlatStraight) {
+            return { sys: "ATP", mCol: "§f", phase4: "轨道控速", pCol: "§f", sCol: "§f", count: clearStraightCount };
+        }
+        if (actResult === "smooth_accel" && velSpeed < capSpeed - 0.04) {
+            return { sys: "ATO", mCol: "§e", phase4: "平滑提速", pCol: "§e", sCol: "§e", count: clearStraightCount };
+        }
+        return { sys: "ATO", mCol: "§a", phase4: "常规巡航", pCol: "§a", sCol: "§e", count: clearStraightCount };
+    };
 
     // === Preset: NORMAL (72 km/h pure native rail physics, zero TP, global smooth accel) ===
     if (!preset.useTp) {
         resetHsrState(st);
-        let phase4 = "常规巡航";
-        let pCol = "§a";
-        let sCol = "§e";
+        let isBraking = false;
+        let act = "steady";
 
         if (velSpeed > safeLimit && velSpeed > MIN_BRAKE_SPEED) {
             applyGentleBrake(cart, vel, velSpeed, safeLimit, urgentBrake);
             st.lastGovernedSpeed = Math.min(velSpeed, safeLimit);
-            phase4 = "列控制动";
-            pCol = "§c";
-            sCol = "§c";
+            isBraking = true;
         } else {
-            const act = applySmoothNativeSpeed(cart, st, vel, velSpeed, startRail, forwardDx, forwardDz, safeLimit, clearStraightCount);
-            if (!startRail.isFlatStraight) {
-                phase4 = "轨道控速";
-                pCol = "§f";
-                sCol = "§f";
-            } else if (act === "smooth_accel" && velSpeed < safeLimit - 0.04) {
-                phase4 = "平滑提速";
-                pCol = "§e";
-            }
+            act = applySmoothNativeSpeed(cart, st, vel, velSpeed, startRail, forwardDx, forwardDz, safeLimit, clearStraightCount);
         }
 
+        const hudState = resolveNativeHudState(isBraking, act, safeLimit);
         showRiderHud(
             playerRiders,
-            formatDebugHud(st.smoothKmh, realBpt, preset, phase4, pCol, radarLabel, clearStraightCount, sCol),
+            formatDebugHud(st.smoothKmh, realBpt, preset, hudState.sys, hudState.mCol, hudState.phase4, hudState.pCol, radarLabel, hudState.count, hudState.sCol),
             activeHudPlayers
         );
         return;
     }
 
-    // === Presets: CR200 / CR400 / CR450 ===
+    // === Presets: CR200 / CR300 / CR400 / CR450 ===
     if (st.countdownCooldown > 0) st.countdownCooldown--;
 
     const isStraightTrackNow =
         startRail.isFlatStraight &&
         !startRail.isUnpoweredGolden &&
-        velSpeed >= CRUISE_ENGAGE_SPEED;
+        velSpeed >= CRUISE_ENGAGE_SPEED &&
+        !collisionRisk &&
+        !leadCartAhead;
 
     if (isStraightTrackNow && clearStraightCount >= HSR_ENTRY_MIN_STRAIGHT && safeLimit > REGULAR_CRUISE_BPT + 0.35) {
         st.straightStableTicks = Math.min(100, st.straightStableTicks + 1);
@@ -1240,32 +1888,22 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
 
     if (!canKeepTp && !canKeepCountdown && !canStartCountdown) {
         resetHsrState(st);
-        let phase4 = "常规巡航";
-        let pCol = "§a";
-        let sCol = "§e";
+        let isBraking = false;
+        let act = "steady";
+        const targetNative = Math.min(safeLimit, REGULAR_CRUISE_BPT);
 
         if (velSpeed > safeLimit && velSpeed > MIN_BRAKE_SPEED) {
             applyGentleBrake(cart, vel, velSpeed, safeLimit, urgentBrake);
             st.lastGovernedSpeed = Math.min(velSpeed, safeLimit);
-            phase4 = "列控制动";
-            pCol = "§c";
-            sCol = "§c";
+            isBraking = true;
         } else {
-            const targetNative = Math.min(safeLimit, REGULAR_CRUISE_BPT);
-            const act = applySmoothNativeSpeed(cart, st, vel, velSpeed, startRail, forwardDx, forwardDz, targetNative, clearStraightCount);
-            if (!startRail.isFlatStraight) {
-                phase4 = "轨道控速";
-                pCol = "§f";
-                sCol = "§f";
-            } else if (act === "smooth_accel" && velSpeed < targetNative - 0.04) {
-                phase4 = "平滑提速";
-                pCol = "§e";
-            }
+            act = applySmoothNativeSpeed(cart, st, vel, velSpeed, startRail, forwardDx, forwardDz, targetNative, clearStraightCount);
         }
 
+        const hudState = resolveNativeHudState(isBraking, act, targetNative);
         showRiderHud(
             playerRiders,
-            formatDebugHud(st.smoothKmh, realBpt, preset, phase4, pCol, radarLabel, clearStraightCount, sCol),
+            formatDebugHud(st.smoothKmh, realBpt, preset, hudState.sys, hudState.mCol, hudState.phase4, hudState.pCol, radarLabel, hudState.count, hudState.sCol),
             activeHudPlayers
         );
         return;
@@ -1303,7 +1941,7 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
 
         showRiderHud(
             playerRiders,
-            formatDebugHud(st.smoothKmh, realBpt, preset, phase4, pCol, radarLabel, clearStraightCount, "§f"),
+            formatDebugHud(st.smoothKmh, realBpt, preset, "ATO", "§e", phase4, pCol, radarLabel, clearStraightCount, "§f"),
             activeHudPlayers
         );
         return;
@@ -1311,6 +1949,8 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
 
     const prevSpeed = Math.max(st.tpSpeed, velSpeed, REGULAR_CRUISE_BPT);
     let desiredSpeed;
+    let sysMode3;
+    let mCol;
     let phase4;
     let pCol;
     let sCol;
@@ -1318,17 +1958,31 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
     if (prevSpeed < safeLimit - 0.03) {
         desiredSpeed = Math.min(safeLimit, prevSpeed + preset.accelPerTick);
         st.hsrPhase = "accel";
+        sysMode3 = "TP";
+        mCol = "§e";
         phase4 = "正在提速";
         pCol = "§e";
         sCol = "§e";
     } else if (prevSpeed > safeLimit + 0.05) {
         desiredSpeed = Math.max(safeLimit, prevSpeed - BRAKE_DECEL_TP);
-        phase4 = "列控制动";
-        pCol = "§c";
-        sCol = "§c";
+        if (isAccControlling) {
+            sysMode3 = "ACC";
+            mCol = "§b";
+            phase4 = leadCartAhead.coupleEligible ? "编组追平" : "自动跟车";
+            pCol = "§b";
+            sCol = "§b";
+        } else {
+            sysMode3 = "ATP";
+            mCol = "§c";
+            phase4 = collisionRisk ? "紧急制动" : "列控制动";
+            pCol = "§c";
+            sCol = "§c";
+        }
     } else {
         desiredSpeed = safeLimit;
         st.hsrPhase = "cruise";
+        sysMode3 = "TP";
+        mCol = "§a";
         phase4 = "高速巡航";
         pCol = "§a";
         sCol = "§a";
@@ -1339,13 +1993,17 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
 
     if (stepDist <= TP_HANDOFF_SPEED) {
         resetHsrState(st, true);
-        // Immediately apply native braking on the exact TP-exit tick so there is zero 1-tick unbraked gap!
         if (velSpeed > safeLimit && velSpeed > MIN_BRAKE_SPEED) {
             applyGentleBrake(cart, vel, velSpeed, safeLimit, true);
         }
+        const exitSys = isAccControlling ? "ACC" : "ATP";
+        const exitCol = isAccControlling ? "§b" : "§c";
+        const exitPhase = isAccControlling
+            ? (leadCartAhead.coupleEligible ? "编组追平" : "自动跟车")
+            : (collisionRisk ? "紧急制动" : "列控制动");
         showRiderHud(
             playerRiders,
-            formatDebugHud(st.smoothKmh, realBpt, preset, "列控制动", "§c", radarLabel, clearStraightCount, "§c"),
+            formatDebugHud(st.smoothKmh, realBpt, preset, exitSys, exitCol, exitPhase, exitCol, radarLabel, clearStraightCount, exitCol),
             activeHudPlayers
         );
         return;
@@ -1373,9 +2031,10 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
             y: 0,
             z: targetVz - vel.z
         });
+        recordTrailPoint(st, { x: destX, y: destY, z: destZ });
         showRiderHud(
             playerRiders,
-            formatDebugHud(st.smoothKmh, realBpt, preset, phase4, pCol, radarLabel, clearStraightCount, sCol),
+            formatDebugHud(st.smoothKmh, realBpt, preset, sysMode3, mCol, phase4, pCol, radarLabel, clearStraightCount, sCol),
             activeHudPlayers
         );
         updateRidersWindSound(playerRiders, st.smoothKmh, tick, activeWindPlayers);
@@ -1386,10 +2045,29 @@ function processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers) {
         }
         showRiderHud(
             playerRiders,
-            formatDebugHud(st.smoothKmh, realBpt, preset, "等待区块", "§e", "区块加载", clearStraightCount, "§e"),
+            formatDebugHud(st.smoothKmh, realBpt, preset, "ATP", "§e", "等待区块", "§e", "区块加载", clearStraightCount, "§e"),
             activeHudPlayers
         );
     }
+}
+
+function indexSnapInRailMap(railCartMap, snap, fx, fy, fz) {
+    // Index at both fy and fy - 1 (matching Mojang's rail lookup on slopes) with ZERO dim.getBlock() calls!
+    const k0 = `${fx},${fy},${fz}`;
+    let b0 = railCartMap.get(k0);
+    if (!b0) {
+        b0 = [];
+        railCartMap.set(k0, b0);
+    }
+    b0.push(snap);
+
+    const k1 = `${fx},${fy - 1},${fz}`;
+    let b1 = railCartMap.get(k1);
+    if (!b1) {
+        b1 = [];
+        railCartMap.set(k1, b1);
+    }
+    b1.push(snap);
 }
 
 system.runInterval(() => {
@@ -1397,31 +2075,157 @@ system.runInterval(() => {
     const players = world.getAllPlayers();
     if (players.length === 0) return;
 
-    const processedCarts = new Set();
     const activeHudPlayers = new Set();
     const activeWindPlayers = new Set();
 
+    // === Ultra-Fast Pre-Check: Find ONLY players actively riding a minecart (zero getEntities / getBlock when idle!) ===
+    const ridingCartsByDim = new Map(); // dimId -> { dim, carts: Map<cartId, { cart, riders: Player[] }> }
+    const ridingCartIds = new Set();
+
     for (const player of players) {
         try {
+            const ridingComp = player.getComponent("minecraft:riding");
+            const vehicle = ridingComp ? ridingComp.entityRidingOn : undefined;
+            if (!vehicle || vehicle.typeId !== "minecraft:minecart") continue;
+
             const dim = player.dimension;
-            const minecarts = dim.getEntities({
-                location: player.location,
-                maxDistance: PLAYER_SCAN_DISTANCE,
-                type: "minecraft:minecart"
-            });
-
-            for (const cart of minecarts) {
-                if (processedCarts.has(cart.id)) continue;
-                processedCarts.add(cart.id);
-
-                try {
-                    processMinecart(dim, cart, tick, activeHudPlayers, activeWindPlayers);
-                } catch {
-                    // Ignore transient entity lifecycle errors
-                }
+            let dimEntry = ridingCartsByDim.get(dim.id);
+            if (!dimEntry) {
+                dimEntry = { dim, carts: new Map() };
+                ridingCartsByDim.set(dim.id, dimEntry);
             }
+            let cartEntry = dimEntry.carts.get(vehicle.id);
+            if (!cartEntry) {
+                cartEntry = { cart: vehicle, riders: [] };
+                dimEntry.carts.set(vehicle.id, cartEntry);
+            }
+            cartEntry.riders.push(player);
+            ridingCartIds.add(vehicle.id);
         } catch {
-            // Ignore transient player/dimension transitions
+            // Ignore transient player/dimension states
+        }
+    }
+
+    // Process recently-dismounted carts still finishing dismount handbrake / push-unlock without scanning the world
+    if (activeHeldCarts.size > 0) {
+        const emptyMap = new Map();
+        for (const heldId of Array.from(activeHeldCarts)) {
+            if (ridingCartIds.has(heldId)) continue;
+            try {
+                const heldCart = world.getEntity(heldId);
+                if (!heldCart) {
+                    activeHeldCarts.delete(heldId);
+                    continue;
+                }
+                const loc = heldCart.location;
+                const snap = {
+                    cart: heldCart,
+                    id: heldCart.id,
+                    typeId: heldCart.typeId,
+                    isRegular: true,
+                    hasPlayer: false,
+                    playerRiders: [],
+                    rail: null,
+                    x: loc.x,
+                    y: loc.y,
+                    z: loc.z,
+                    vx: 0,
+                    vz: 0,
+                    speed: 0
+                };
+                processMinecart(heldCart.dimension, heldCart, snap, tick, emptyMap, emptyMap, activeHudPlayers, activeWindPlayers);
+            } catch {
+                activeHeldCarts.delete(heldId);
+            }
+        }
+    }
+
+    // === Process Active Riding Dimensions (ZERO Pass 0 getBlock calls!) ===
+    for (const { dim, carts: ridingMap } of ridingCartsByDim.values()) {
+        const cartSnapById = new Map();
+        const railCartMap = new Map();
+
+        // Pass 0: Only query nearby minecarts around RIDING players; index by integer coords with ZERO getBlock()!
+        for (const { cart: riderCart } of ridingMap.values()) {
+            try {
+                const nearbyCarts = dim.getEntities({
+                    location: riderCart.location,
+                    maxDistance: PLAYER_SCAN_DISTANCE,
+                    families: ["minecart"]
+                });
+
+                for (const c of nearbyCarts) {
+                    if (cartSnapById.has(c.id)) continue;
+                    try {
+                        const loc = c.location;
+                        const isRegular = c.typeId === "minecraft:minecart";
+                        const rideEntry = ridingMap.get(c.id);
+                        const playerRiders = rideEntry ? rideEntry.riders : [];
+                        const hasPlayer = playerRiders.length > 0;
+
+                        const prevSt = cartStates.get(c.id);
+                        let vx = 0;
+                        let vz = 0;
+                        let speed = 0;
+
+                        if (prevSt && prevSt.tpSpeed > 0.1) {
+                            vx = prevSt.dirX * prevSt.tpSpeed;
+                            vz = prevSt.dirZ * prevSt.tpSpeed;
+                            speed = prevSt.tpSpeed;
+                        } else if (prevSt && prevSt.coupledToId) {
+                            vx = prevSt.dirX * prevSt.coupledSpeed;
+                            vz = prevSt.dirZ * prevSt.coupledSpeed;
+                            speed = prevSt.coupledSpeed;
+                        } else {
+                            const v = c.getVelocity();
+                            vx = v.x;
+                            vz = v.z;
+                            speed = Math.hypot(vx, vz);
+                        }
+
+                        const snap = {
+                            cart: c,
+                            id: c.id,
+                            typeId: c.typeId,
+                            isRegular,
+                            hasPlayer,
+                            playerRiders,
+                            rail: null, // Lazily resolved only for actively processed player carts
+                            x: loc.x,
+                            y: loc.y,
+                            z: loc.z,
+                            vx,
+                            vz,
+                            speed
+                        };
+
+                        cartSnapById.set(c.id, snap);
+                        indexSnapInRailMap(railCartMap, snap, Math.floor(loc.x), Math.floor(loc.y), Math.floor(loc.z));
+                    } catch {
+                        // Ignore invalid entity
+                    }
+                }
+            } catch {
+                // Ignore transient errors
+            }
+        }
+
+        // Pass 1 & Pass 2: Topological order — uncoupled lead carts first, coupled followers by chain depth
+        const cartsToProcess = [];
+        for (const snap of cartSnapById.values()) {
+            if (snap.hasPlayer || (coupleAnyMode && snap.isRegular && snap.speed > 0.04)) {
+                cartsToProcess.push(snap);
+            }
+        }
+
+        cartsToProcess.sort((a, b) => getCouplingDepth(a.id) - getCouplingDepth(b.id));
+
+        for (const snap of cartsToProcess) {
+            try {
+                processMinecart(dim, snap.cart, snap, tick, railCartMap, cartSnapById, activeHudPlayers, activeWindPlayers);
+            } catch {
+                // Ignore transient entity lifecycle errors
+            }
         }
     }
 
@@ -1443,7 +2247,7 @@ system.runInterval(() => {
 
     if (tick % 200 === 0 && cartStates.size > 0) {
         for (const [id, st] of cartStates) {
-            if (tick - st.lastTick > 100) {
+            if (tick - st.lastTick > 100 && !activeHeldCarts.has(id)) {
                 cartStates.delete(id);
             }
         }
