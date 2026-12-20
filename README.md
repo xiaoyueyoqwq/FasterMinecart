@@ -1,5 +1,7 @@
 # Faster Minecarts
 
+English | [简体中文](README.zh-CN.md)
+
 A lightweight Minecraft Bedrock Edition behavior pack that upgrades vanilla rails into a full **High-Speed Rail** network, with Fuxing EMU speed tiers, 1D connected track radar, Automatic Train Protection anti-collision, Adaptive Cruise Control car-following and auto-coupling, and full vanilla compatibility for redstone contraptions.
 
 ## Features
@@ -22,7 +24,7 @@ A lightweight Minecraft Bedrock Edition behavior pack that upgrades vanilla rail
 ## Requirements
 
 * **Minecraft Bedrock Edition `1.26.0+`** using stable `@minecraft/server@2.2.0` Custom Commands. **No Beta APIs or Experimental toggles required.**
-* Safe to add or remove anytime on existing worlds.
+* Declares `metadata.product_type: "addon"` to keep achievements enabled on survival worlds and Realms, and is safe to add or remove anytime.
 
 ## License
 
