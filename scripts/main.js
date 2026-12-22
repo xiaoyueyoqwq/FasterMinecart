@@ -10,7 +10,7 @@ const {
 
 const MSG_PREFIX = "[CTCS]";
 
-console.info(`\u001b[32m${MSG_PREFIX} Release v2.2.2 - HSR + ATP Anti-Collision + Auto-Coupling + i18n Ready!\u001b[0m`);
+console.info(`\u001b[32m${MSG_PREFIX} Release v2.2.3 - HSR + ATP Anti-Collision + Auto-Coupling + i18n Ready!\u001b[0m`);
 
 // === i18n RawMessage Helpers ===
 function tr(key, withArgs) {
@@ -1279,8 +1279,8 @@ function padNum(num, width) {
 
 function buildTpsSuffix(rider) {
     try {
-        const hasMspt = rider.hasTag("mspt_");
-        const hasTps = hasMspt || rider.hasTag("tps_");
+        const hasMspt = rider.hasTag("loadstone_mspt") || rider.hasTag("mspt_");
+        const hasTps = hasMspt || rider.hasTag("loadstone_tps") || rider.hasTag("tps_");
         if (!hasTps) return "";
 
         const obj = world.scoreboard.getObjective("tps");

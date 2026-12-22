@@ -2,12 +2,12 @@
   "format_version": 2,
   "header": {
     "name": "Faster Minecarts Localization",
-    "description": "Multi-language texts for Faster Minecarts: English, Simplified Chinese, Traditional Chinese §7v2.2.2",
+    "description": "Multi-language texts for Faster Minecarts: English, Simplified Chinese, Traditional Chinese §7v2.2.3",
     "uuid": "541e3abe-c574-4cb2-8ffb-c752cfd087c1",
     "version": [
       2,
       2,
-      2
+      3
     ],
     "min_engine_version": [
       1,
@@ -22,7 +22,7 @@
       "version": [
         2,
         2,
-        2
+        3
       ]
     }
   ],
