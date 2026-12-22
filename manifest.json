@@ -2,12 +2,12 @@
   "format_version": 2,
   "header": {
     "name": "Faster Minecarts",
-    "description": "High-Speed Rail Add-On with CR200/300/400/450 presets, ATP anti-collision, ACC auto-coupling, and multi-language HUD §7v2.2.1",
+    "description": "High-Speed Rail Add-On with CR200/300/400/450 presets, ATP anti-collision, ACC auto-coupling, and multi-language HUD §7v2.2.2",
     "uuid": "7df3133c-725c-44ca-8cf0-d5482bdf9311",
     "version": [
       2,
       2,
-      1
+      2
     ],
     "min_engine_version": [
       1,
@@ -22,7 +22,7 @@
       "version": [
         2,
         2,
-        1
+        2
       ]
     },
     {
@@ -33,7 +33,7 @@
       "version": [
         2,
         2,
-        1
+        2
       ]
     }
   ],

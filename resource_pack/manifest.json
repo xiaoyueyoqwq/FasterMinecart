@@ -2,12 +2,12 @@
   "format_version": 2,
   "header": {
     "name": "Faster Minecarts Localization",
-    "description": "Multi-language texts for Faster Minecarts: English, Simplified Chinese, Traditional Chinese §7v2.2.1",
+    "description": "Multi-language texts for Faster Minecarts: English, Simplified Chinese, Traditional Chinese §7v2.2.2",
     "uuid": "541e3abe-c574-4cb2-8ffb-c752cfd087c1",
     "version": [
       2,
       2,
-      1
+      2
     ],
     "min_engine_version": [
       1,
@@ -22,7 +22,7 @@
       "version": [
         2,
         2,
-        1
+        2
       ]
     }
   ],
@@ -32,5 +32,8 @@
     ],
     "url": "https://github.com/xiaoyueyoqwq/FasterMinecart",
     "product_type": "addon"
-  }
+  },
+  "capabilities": [
+    "pbr"
+  ]
 }

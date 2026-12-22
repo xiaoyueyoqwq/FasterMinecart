@@ -10,7 +10,7 @@ const {
 
 const MSG_PREFIX = "[CTCS]";
 
-console.info(`\u001b[32m${MSG_PREFIX} Release v2.2.1 - HSR + ATP Anti-Collision + Auto-Coupling + i18n Ready!\u001b[0m`);
+console.info(`\u001b[32m${MSG_PREFIX} Release v2.2.2 - HSR + ATP Anti-Collision + Auto-Coupling + i18n Ready!\u001b[0m`);
 
 // === i18n RawMessage Helpers ===
 function tr(key, withArgs) {
