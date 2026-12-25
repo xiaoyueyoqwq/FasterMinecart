@@ -27,8 +27,6 @@
 * **Minecraft 基岩版 `1.26.0` 及以上版本**，基于稳定版 `@minecraft/server@2.2.0` 原生自定义命令。**无需开启 Beta API 或任何实验性玩法开关。**
 * 已声明 `metadata.product_type: "addon"`，在生存存档或 Realms 中启用**不会禁用成就**，且随时可安全安装或卸载。
 
-## 开源协议
+## 许可协议
 
-本项目基于 [Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License](https://creativecommons.org/licenses/by-nc-sa/4.0/) 许可协议发布。
-
-若你在项目中使用或间接使用了本项目的源代码或受版权保护的内容，请务必在显眼位置注明来源与署名。
+本项目基于 [MIT + No Capture License（MITNC-1.1）](LICENSE) 源码可用许可协议发布，SPDX 标识为 `LicenseRef-MITNC-1.1`。完整条款见 [LICENSE](LICENSE) 或 [mitnoclaude.org](https://mitnoclaude.org/)。
